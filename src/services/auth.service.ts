@@ -10,6 +10,33 @@ import { recordSession, revokeAllUserSessions } from './session.js'
 import { getStepUpStore } from './stepUpStore.js'
 
 const STEP_UP_TTL_SECONDS = 5 * 60
+const BREACHED_PASSWORDS_ENV = 'AUTH_BREACHED_PASSWORDS'
+const BREACHED_PASSWORDS_ENABLED_ENV = 'AUTH_BREACHED_PASSWORDS_ENABLED'
+
+/**
+ * Dummy hash used for timing equalisation when the user is not found.
+ * This prevents timing attacks that distinguish between "user exists with wrong
+ * password" and "user does not exist".
+ */
+const DUMMY_PASSWORD_HASH = '$2b$10$X7DWJd1Pr.xO0Q8yq0Z.2.f2P0Y0Zq3Q0Z.2.f2P0Y0Zq3Q0Z.2.f'
+
+const parseBooleanEnv = (value?: string): boolean => {
+    if (!value) return false
+    return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase())
+}
+
+const getBreachedPasswordSet = (): Set<string> => {
+    const rawValue = process.env[BREACHED_PASSWORDS_ENV] ?? ''
+    return new Set(rawValue.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean))
+}
+
+const isBreachedPasswordCheckEnabled = (): boolean => {
+    if (parseBooleanEnv(process.env[BREACHED_PASSWORDS_ENABLED_ENV])) return true
+    if (process.env[BREACHED_PASSWORDS_ENABLED_ENV] === undefined) {
+        return Boolean(process.env[BREACHED_PASSWORDS_ENV])
+    }
+    return false
+}
 
 export class AuthService {
     private static async emitSecurityAudit(action: string, targetType: string, targetId: string, metadata: Record<string, unknown>, actorUserId = 'system') {
@@ -196,9 +223,8 @@ export class AuthService {
     }
 
     static async refresh(token: string) {
-        let payload: any
         try {
-            payload = verifyRefreshToken(token, getEnv())
+            verifyRefreshToken(token, getEnv())
         } catch {
             throw new AppError(401, 'UNAUTHORIZED' as any, 'Invalid refresh token')
         }
@@ -332,7 +358,7 @@ export class AuthService {
         await revokeAllUserSessions(userId)
     }
 
-    static async issueStepUpChallenge(userId: string, action?: string) {
+    static async issueStepUpChallenge(userId: string, _action?: string) {
         const nonce = randomUUID()
         const expiresAt = new Date(Date.now() + STEP_UP_TTL_SECONDS * 1000)
         await getStepUpStore().issue(nonce, userId, expiresAt)

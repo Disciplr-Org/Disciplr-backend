@@ -18,7 +18,6 @@ import { createAuditLog } from '../lib/audit-logs.js'
 import { apiKeyIdParamSchema, createApiKeySchema } from '../lib/apiCredentialSchemas.js'
 import { getOrganizationById } from '../services/organization.js'
 import { getOrgMembership } from '../services/membership.js'
-import db from '../db/index.js'
 
 export const apiKeysRouter = Router()
 
@@ -31,18 +30,6 @@ const MAX_LIST_LIMIT = 100
 
 const apiKeysJson = requireJson({ maxBytes: 16 * 1024 })
 
-const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000
-
-  expiresAt: z
-    .string()
-    .datetime({ message: 'expiresAt must be a valid ISO 8601 timestamp.' })
-    .refine((v) => new Date(v) > new Date(), {
-      message: 'expiresAt must be in the future.',
-    })
-    .refine((v) => new Date(v).getTime() - Date.now() <= ONE_YEAR_MS, {
-      message: 'expiresAt must be at most 1 year from now.',
-    })
-    .optional(),
 const orgIdParamSchema = z.object({
   orgId: z.string().trim().uuid('orgId must be a UUID.'),
 })
@@ -119,7 +106,7 @@ apiKeysRouter.post('/', apiKeysJson, apiKeyRateLimiter, async (req, res, next) =
   })
 })
 
-apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, res, next) => {
+apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, res) => {
   const userId = req.user!.userId
   const paramsResult = apiKeyIdParamSchema.safeParse(req.params)
   if (!paramsResult.success) {
