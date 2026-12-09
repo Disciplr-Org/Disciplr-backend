@@ -96,29 +96,142 @@ components:
       properties:
         id:
           type: string
+        vaultId:
+          type: string
           format: uuid
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+      required:
+        - id
+        - vaultId
+        - title
+        - status
+        - createdAt
+        - updatedAt
+    MilestoneCreateRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+          maxLength: 2000
+        dueDate:
+          type: string
+        amount:
+          type: string
+        approvalThreshold:
+          type: integer
+          exclusiveMinimum: 0
+      required:
+        - title
+        - dueDate
+        - amount
+    MilestoneRecord:
+      type: object
+      properties:
+        id:
+          type: string
         vaultId:
           type: string
           format: uuid
         description:
           type: string
-        status:
-          type: string
-          enum:
-            - pending
-            - verified
+        verifierId:
+          type:
+            - string
+            - "null"
+        approvalThreshold:
+          type: integer
+        verified:
+          type: boolean
+        verifiedAt:
+          type:
+            - string
+            - "null"
+        verifiedBy:
+          type:
+            - string
+            - "null"
+        evidenceHash:
+          type:
+            - string
+            - "null"
         createdAt:
           type: string
-          format: date-time
-        verifiedAt:
+        dueDate:
+          type:
+            - string
+            - "null"
+        title:
           type: string
-          format: date-time
+        amount:
+          type: string
       required:
         - id
         - vaultId
         - description
-        - status
+        - verified
+        - verifiedAt
+        - verifiedBy
         - createdAt
+      additionalProperties: {}
+    MilestoneEvidenceRequest:
+      type: object
+      properties:
+        evidenceHash:
+          type: string
+          pattern: ^[0-9a-f]{32,128}$/i
+      required:
+        - evidenceHash
+    MilestoneApprovalRequest:
+      type: object
+      properties:
+        approvalStatus:
+          type: string
+          enum:
+            - approved
+            - rejected
+      required:
+        - approvalStatus
+    VerificationRequest:
+      type: object
+      properties:
+        targetId:
+          type: string
+          minLength: 1
+        result:
+          type: string
+          enum:
+            - approved
+            - rejected
+        disputed:
+          type: boolean
+        evidenceHash:
+          type: string
+          pattern: ^[0-9a-f]{32,128}$/i
+        evidenceReferenceUrl:
+          type: string
+          format: uri
+      required:
+        - targetId
+        - result
+        - evidenceHash
+        - evidenceReferenceUrl
+    BulkVerificationRequest:
+      type: array
+      items:
+        $ref: "#/components/schemas/VerificationRequest"
+      minItems: 1
+      maxItems: 100
     VerifierProfile:
       type: object
       properties:
@@ -1113,16 +1226,132 @@ paths:
             application/json:
               schema: {}
   /api/vaults/{vaultId}/milestones:
-    get:
-      summary: Get milestones for a vault
+    post:
+      operationId: createMilestone
+      summary: Create a milestone for a vault
+      description: Requires an authenticated vault owner and a valid wallet identity.
       tags:
         - Milestones
+      security:
+        - bearerAuth: []
       parameters:
         - name: vaultId
           in: path
           required: true
           schema:
             type: string
+            format: uuid
+          description: Vault identifier
+        - name: x-wallet-address
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[a-fA-F0-9]{40}$
+        - name: x-network-id
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - mainnet
+              - testnet
+              - devnet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MilestoneCreateRequest"
+      responses:
+        "201":
+          description: Milestone created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/MilestoneRecord"
+                  - type: object
+                    properties:
+                      idempotency:
+                        type: object
+                        properties:
+                          key:
+                            type:
+                              - string
+                              - "null"
+                          replayed:
+                            type: boolean
+                        required:
+                          - key
+                          - replayed
+                    required:
+                      - idempotency
+                    additionalProperties: {}
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: listVaultMilestones
+      summary: Get milestones for a vault
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vaultId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         "200":
           description: List of milestones
@@ -1137,6 +1366,976 @@ paths:
                       $ref: "#/components/schemas/Milestone"
                 required:
                   - milestones
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{vaultId}/milestones/{id}/verify:
+    patch:
+      operationId: verifyMilestone
+      summary: Verify a milestone
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vaultId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^ms-[0-9]+-[a-z0-9]+$
+          description: Milestone identifier
+        - name: x-wallet-address
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[a-fA-F0-9]{40}$
+        - name: x-network-id
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - mainnet
+              - testnet
+              - devnet
+      responses:
+        "200":
+          description: Milestone verified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  milestone:
+                    $ref: "#/components/schemas/MilestoneRecord"
+                  vaultCompleted:
+                    type: boolean
+                  idempotency:
+                    type: object
+                    properties:
+                      key:
+                        type:
+                          - string
+                          - "null"
+                      replayed:
+                        type: boolean
+                    required:
+                      - key
+                      - replayed
+                required:
+                  - milestone
+                  - vaultCompleted
+                  - idempotency
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{vaultId}/milestones/{id}/validate:
+    post:
+      operationId: validateMilestone
+      summary: Validate a milestone with evidence
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vaultId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^ms-[0-9]+-[a-z0-9]+$
+          description: Milestone identifier
+        - name: x-wallet-address
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[a-fA-F0-9]{40}$
+        - name: x-network-id
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - mainnet
+              - testnet
+              - devnet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MilestoneEvidenceRequest"
+      responses:
+        "200":
+          description: Milestone validated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  milestone:
+                    $ref: "#/components/schemas/MilestoneRecord"
+                  vaultCompleted:
+                    type: boolean
+                  idempotency:
+                    type: object
+                    properties:
+                      key:
+                        type:
+                          - string
+                          - "null"
+                      replayed:
+                        type: boolean
+                    required:
+                      - key
+                      - replayed
+                required:
+                  - milestone
+                  - vaultCompleted
+                  - idempotency
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{vaultId}/milestones/{id}/approve:
+    post:
+      operationId: approveMilestone
+      summary: Record a verifier approval or rejection for a milestone
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vaultId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^ms-[0-9]+-[a-z0-9]+$
+          description: Milestone identifier
+        - name: x-wallet-address
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^0x[a-fA-F0-9]{40}$
+        - name: x-network-id
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - mainnet
+              - testnet
+              - devnet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MilestoneApprovalRequest"
+      responses:
+        "201":
+          description: Milestone approval recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approval:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      milestoneId:
+                        type: string
+                      verifierUserId:
+                        type: string
+                      approvalStatus:
+                        type: string
+                        enum:
+                          - pending
+                          - approved
+                          - rejected
+                      createdAt:
+                        type: string
+                      updatedAt:
+                        type: string
+                    required:
+                      - id
+                      - milestoneId
+                      - verifierUserId
+                      - approvalStatus
+                      - createdAt
+                      - updatedAt
+                  approvalProgress:
+                    type: object
+                    properties:
+                      approved:
+                        type: number
+                      rejected:
+                        type: number
+                      pending:
+                        type: number
+                      required:
+                        type: number
+                      isComplete:
+                        type: boolean
+                      isRejected:
+                        type: boolean
+                      approvalPercentage:
+                        type: number
+                    required:
+                      - approved
+                      - rejected
+                      - pending
+                      - required
+                      - isComplete
+                      - isRejected
+                      - approvalPercentage
+                  milestone:
+                    $ref: "#/components/schemas/MilestoneRecord"
+                  milestoneCompleted:
+                    type: boolean
+                  vaultCompleted:
+                    type: boolean
+                  idempotency:
+                    type: object
+                    properties:
+                      key:
+                        type:
+                          - string
+                          - "null"
+                      replayed:
+                        type: boolean
+                    required:
+                      - key
+                      - replayed
+                required:
+                  - approval
+                  - approvalProgress
+                  - milestone
+                  - milestoneCompleted
+                  - vaultCompleted
+                  - idempotency
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{vaultId}/milestones/{id}/approval-status:
+    get:
+      operationId: getMilestoneApprovalStatus
+      summary: Get milestone approval status
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: vaultId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^ms-[0-9]+-[a-z0-9]+$
+          description: Milestone identifier
+      responses:
+        "200":
+          description: Milestone and approval progress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  milestone:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      vaultId:
+                        type: string
+                        format: uuid
+                      description:
+                        type: string
+                      approvalThreshold:
+                        type: number
+                    required:
+                      - id
+                      - vaultId
+                      - description
+                      - approvalThreshold
+                  approvalStatus:
+                    anyOf:
+                      - type: object
+                        properties:
+                          approved:
+                            type: number
+                          rejected:
+                            type: number
+                          pending:
+                            type: number
+                          required:
+                            type: number
+                          isComplete:
+                            type: boolean
+                          isRejected:
+                            type: boolean
+                          approvalPercentage:
+                            type: number
+                        required:
+                          - approved
+                          - rejected
+                          - pending
+                          - required
+                          - isComplete
+                          - isRejected
+                          - approvalPercentage
+                      - type: object
+                        properties:
+                          approvedCount:
+                            type: number
+                          approvalThreshold:
+                            type: number
+                          isApproved:
+                            type: boolean
+                          approvals:
+                            type: array
+                            items: {}
+                        required:
+                          - approvedCount
+                          - approvalThreshold
+                          - isApproved
+                          - approvals
+                required:
+                  - milestone
+                  - approvalStatus
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/verifications:
+    post:
+      operationId: createVerification
+      summary: Record a verification decision
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerificationRequest"
+      responses:
+        "200":
+          description: Idempotent verification replay
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verification:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      verifierUserId:
+                        type: string
+                      targetId:
+                        type: string
+                      result:
+                        type: string
+                        enum:
+                          - approved
+                          - rejected
+                      evidenceHash:
+                        type:
+                          - string
+                          - "null"
+                      disputed:
+                        type: boolean
+                      timestamp:
+                        type: string
+                    required:
+                      - id
+                      - verifierUserId
+                      - targetId
+                      - result
+                      - evidenceHash
+                      - disputed
+                      - timestamp
+                  evidenceReference:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      verificationId:
+                        type: string
+                      evidenceHash:
+                        type: string
+                      referenceUrl:
+                        type: string
+                      expiresAt:
+                        type: string
+                      createdAt:
+                        type: string
+                    required:
+                      - id
+                      - verificationId
+                      - evidenceHash
+                      - referenceUrl
+                      - expiresAt
+                      - createdAt
+                  idempotency:
+                    type: object
+                    properties:
+                      key:
+                        type:
+                          - string
+                          - "null"
+                      replayed:
+                        type: boolean
+                    required:
+                      - key
+                      - replayed
+                required:
+                  - verification
+                  - evidenceReference
+        "201":
+          description: Verification recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verification:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      verifierUserId:
+                        type: string
+                      targetId:
+                        type: string
+                      result:
+                        type: string
+                        enum:
+                          - approved
+                          - rejected
+                      evidenceHash:
+                        type:
+                          - string
+                          - "null"
+                      disputed:
+                        type: boolean
+                      timestamp:
+                        type: string
+                    required:
+                      - id
+                      - verifierUserId
+                      - targetId
+                      - result
+                      - evidenceHash
+                      - disputed
+                      - timestamp
+                  evidenceReference:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      verificationId:
+                        type: string
+                      evidenceHash:
+                        type: string
+                      referenceUrl:
+                        type: string
+                      expiresAt:
+                        type: string
+                      createdAt:
+                        type: string
+                    required:
+                      - id
+                      - verificationId
+                      - evidenceHash
+                      - referenceUrl
+                      - expiresAt
+                      - createdAt
+                  idempotency:
+                    type: object
+                    properties:
+                      key:
+                        type:
+                          - string
+                          - "null"
+                      replayed:
+                        type: boolean
+                    required:
+                      - key
+                      - replayed
+                required:
+                  - verification
+                  - evidenceReference
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: listVerifications
+      summary: List verifications
+      description: Admin-only list using offset pagination. Limit defaults to 100 and
+        is capped at 500.
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated verification records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verifications:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        verifierUserId:
+                          type: string
+                        targetId:
+                          type: string
+                        result:
+                          type: string
+                          enum:
+                            - approved
+                            - rejected
+                        evidenceHash:
+                          type:
+                            - string
+                            - "null"
+                        disputed:
+                          type: boolean
+                        timestamp:
+                          type: string
+                      required:
+                        - id
+                        - verifierUserId
+                        - targetId
+                        - result
+                        - evidenceHash
+                        - disputed
+                        - timestamp
+                  pagination:
+                    type: object
+                    properties:
+                      limit:
+                        type: number
+                      offset:
+                        type: number
+                      count:
+                        type: number
+                      hasMore:
+                        type: boolean
+                    required:
+                      - limit
+                      - offset
+                      - count
+                      - hasMore
+                required:
+                  - verifications
+                  - pagination
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/verifications/bulk:
+    post:
+      operationId: bulkCreateVerifications
+      summary: Record multiple verification decisions
+      description: Accepts between 1 and 100 items and returns per-item results,
+        including partial failures.
+      tags:
+        - Milestones
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkVerificationRequest"
+      responses:
+        "200":
+          description: Bulk verification results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        targetId:
+                          type: string
+                        success:
+                          type: boolean
+                        error:
+                          type: object
+                          properties:
+                            code:
+                              type: string
+                            message:
+                              type: string
+                          required:
+                            - code
+                            - message
+                        verification:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            verifierUserId:
+                              type: string
+                            targetId:
+                              type: string
+                            result:
+                              type: string
+                              enum:
+                                - approved
+                                - rejected
+                            evidenceHash:
+                              type:
+                                - string
+                                - "null"
+                            disputed:
+                              type: boolean
+                            timestamp:
+                              type: string
+                          required:
+                            - id
+                            - verifierUserId
+                            - targetId
+                            - result
+                            - evidenceHash
+                            - disputed
+                            - timestamp
+                        evidenceReference:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            verificationId:
+                              type: string
+                            evidenceHash:
+                              type: string
+                            referenceUrl:
+                              type: string
+                            expiresAt:
+                              type: string
+                            createdAt:
+                              type: string
+                          required:
+                            - id
+                            - verificationId
+                            - evidenceHash
+                            - referenceUrl
+                            - expiresAt
+                            - createdAt
+                      required:
+                        - targetId
+                        - success
+                  summary:
+                    type: object
+                    properties:
+                      total:
+                        type: number
+                      succeeded:
+                        type: number
+                      failed:
+                        type: number
+                    required:
+                      - total
+                      - succeeded
+                      - failed
+                required:
+                  - results
+                  - summary
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs/enqueue:
     post:
       summary: Enqueue a background job
@@ -3724,6 +4923,9 @@ paths:
                 orgId:
                   type: string
                   format: uuid
+                expiresAt:
+                  type: string
+                  format: date-time
               required:
                 - label
                 - scopes
@@ -3950,6 +5152,9 @@ paths:
                 orgId:
                   type: string
                   format: uuid
+                expiresAt:
+                  type: string
+                  format: date-time
               required:
                 - label
                 - scopes
