@@ -29,11 +29,13 @@ export function getLocalMinutes(utcNow: Date, timezone: string): number {
     timeZone: timezone,
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    // hourCycle 'h23' (not hour12: false) — some ICU builds, including the
+    // one bundled with Node 20, render midnight as "24" with hour12: false.
+    hourCycle: 'h23',
   })
 
   const parts = formatter.formatToParts(utcNow)
-  const hour = parseInt(parts.find(p => p.type === 'hour')?.value ?? '0', 10)
+  const hour = parseInt(parts.find(p => p.type === 'hour')?.value ?? '0', 10) % 24
   const minute = parseInt(parts.find(p => p.type === 'minute')?.value ?? '0', 10)
 
   return hour * 60 + minute
@@ -104,7 +106,7 @@ function localToUTC(
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
     timeZoneName: 'shortOffset',
   })
 
@@ -122,7 +124,7 @@ function localToUTC(
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     // Format the guess in the target timezone
     const parts = formatter.formatToParts(utcGuess)
-    const guessHour = parseInt(parts.find(p => p.type === 'hour')?.value ?? '0', 10)
+    const guessHour = parseInt(parts.find(p => p.type === 'hour')?.value ?? '0', 10) % 24
     const guessMinute = parseInt(parts.find(p => p.type === 'minute')?.value ?? '0', 10)
     const guessDay = parseInt(parts.find(p => p.type === 'day')?.value ?? '1', 10)
 
