@@ -3,7 +3,7 @@ import { ParsedEvent, ProcessorConfig, ProcessingResult, BatchProcessingResult, 
 import { retryWithBackoff, isRetryable } from '../utils/retry.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { IdempotencyService } from './idempotency.js'
-import { dispatchWebhookEvent, VAULT_LIFECYCLE_EVENTS } from './webhooks.js'
+import { VAULT_LIFECYCLE_EVENTS } from './webhooks.js'
 import { setEventThroughput } from '../routes/metrics.js'
 
 /** Extract organization_id from the vault referenced in the event payload. */

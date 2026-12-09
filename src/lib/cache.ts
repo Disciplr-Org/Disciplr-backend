@@ -104,7 +104,6 @@ const CACHE_VERSION = 'v1';
 const LOCK_PREFIX = 'lock:';
 const LOCK_TTL_MS = 10000;
 const POLL_INTERVAL_MS = 50;
-const POLL_MAX_ATTEMPTS = 60;
 
 let initialized = false;
 let redisClient: Redis | null = null;

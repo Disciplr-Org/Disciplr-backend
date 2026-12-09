@@ -45,7 +45,7 @@ export function recordHardBounce(recipient: string, reason?: string): void {
   bounces.set(recipient, { type: 'hard', reason, at: new Date().toISOString() })
 }
 
-export function recordSoftBounce(recipient: string, reason?: string): void {
+export function recordSoftBounce(recipient: string, _reason?: string): void {
   const existing = softBounceCounts.get(recipient)
   const count = existing ? existing.count + 1 : 1
   softBounceCounts.set(recipient, { count, lastAt: new Date().toISOString() })

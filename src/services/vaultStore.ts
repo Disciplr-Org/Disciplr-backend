@@ -9,7 +9,7 @@ import type {
 import { VaultStatus } from "../types/vault.js";
 import { UserRole } from "../types/user.js";
 import { canReadVault, type VaultActor } from "./vaultAccess.js";
-import { getOrSet, getOrLoad, invalidate, invalidatePrefix } from "../lib/cache.js";
+import { getOrLoad, invalidate, invalidatePrefix } from "../lib/cache.js";
 import { encodeCursor, decodeCursor } from "../utils/pagination.js";
 import { normalizeTimestamp, toUTCDate } from "../utils/timestamps.js";
 

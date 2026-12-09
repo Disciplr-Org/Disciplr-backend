@@ -165,7 +165,7 @@ export const createAccountLoginLimiter = () => {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     skipSuccessfulRequests: true, // Only failed login attempts count
-    handler: (req, res, _next, options) => {
+    handler: (req, res, _next, _options) => {
       logRateLimitBreached(req)
       const resetTime = (req as Request & { rateLimit?: RateLimitInfo }).rateLimit?.resetTime
       if (resetTime) {

@@ -2,19 +2,7 @@ import { Router, Request, Response, type NextFunction } from 'express'
 import { randomUUID } from 'node:crypto'
 import { authenticate } from '../middleware/auth.js'
 import { requireAdmin } from '../middleware/rbac.js'
-import {
-  VerifierStatus,
-  createOrTransitionVerifier,
-  createVerifierProfile,
-  deleteVerifierProfile,
-  getVerifierProfile,
-  getVerifierStats,
-  getVerifierStatsBatch,
-  listVerifierProfiles,
-  InvalidVerifierStatusTransitionError,
-  transitionVerifier,
-  updateVerifierProfile,
-} from '../services/verifiers.js'
+import { VerifierStatus, createVerifierProfile, deleteVerifierProfile, getVerifierProfile, getVerifierStats, getVerifierStatsBatch, listVerifierProfiles, InvalidVerifierStatusTransitionError, transitionVerifier, updateVerifierProfile } from '../services/verifiers.js'
 import { isValidStellarAddress } from '../services/vaultValidation.js'
 import { AppError } from '../middleware/errorHandler.js'
 

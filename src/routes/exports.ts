@@ -1,13 +1,7 @@
 import { Router, type Response } from 'express'
 import { z } from 'zod'
 import type { BackgroundJobSystem } from '../jobs/system.js'
-import {
-  authenticate,
-  requireAdmin,
-  signDownloadToken,
-  verifyDownloadToken,
-  type AuthenticatedRequest,
-} from '../middleware/auth.js'
+import { authenticate, requireAdmin, verifyDownloadToken, type AuthenticatedRequest } from '../middleware/auth.js'
 import { requireScopes } from '../middleware/apiKeyAuth.js'
 import { ApiScope } from '../types/auth.js'
 import {

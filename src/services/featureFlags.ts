@@ -178,7 +178,6 @@ export async function getFlag(
     if (orgVal !== null) return orgVal
   }
 
-  const effectiveOrgId = orgId ?? 'global'
   const globalCacheKey = getCacheKey(name, orgId, orgId ? context : undefined)
   return getOrSet<boolean>(globalCacheKey, FLAG_CACHE_TTL_SECONDS, async () => {
     if (orgId) {

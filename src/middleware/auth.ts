@@ -355,7 +355,6 @@ export const requireUserAuth = (
     return;
   }
 
-  // @ts-ignore - Preserving legacy property assignment
   req.authUser = { userId };
   next();
 };

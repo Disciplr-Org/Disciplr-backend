@@ -119,7 +119,7 @@ function assertValidMilestoneResponse(value: unknown): asserts value is Record<s
 
 export const milestonesRouter = Router({ mergeParams: true })
 
-async function handleIdempotency<T>(
+async function handleIdempotency<_T>(
   req: Request,
   res: Response,
   next: NextFunction,

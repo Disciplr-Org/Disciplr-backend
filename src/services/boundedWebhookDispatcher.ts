@@ -1,4 +1,4 @@
-import type { WebhookSubscriber, WebhookDeliveryPayload, WebhookDeliveryResult } from './webhooks.js'
+import type { WebhookSubscriber, WebhookDeliveryPayload } from './webhooks.js'
 import { checkBreaker, recordBreakerSuccess, recordBreakerFailure, getCircuitBreakerConfig, breakerCache, deadLetter } from './webhooks.js'
 import { retryWithBackoff } from '../utils/retry.js'
 import { getTracer } from '../observability/tracing.js'

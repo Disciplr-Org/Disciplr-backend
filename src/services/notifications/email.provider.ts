@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { NotificationProvider } from './provider.js'
 import { retryWithBackoff, DEFAULT_RETRY_CONFIG, isRetryable } from '../../utils/retry.js'
-import { recordBounce, hasBounced } from './bounceStore.js'
+import { recordBounce } from './bounceStore.js'
 import { getEnv } from '../../config/index.js'
 
 type TransporterType = { sendMail: (opts: any) => Promise<any> }

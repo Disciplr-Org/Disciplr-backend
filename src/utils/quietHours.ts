@@ -110,7 +110,6 @@ function localToUTC(
 
   // Parse as if it's in the target timezone by finding the offset
   // We need to iterate to find the correct UTC time that corresponds to this local time
-  const targetLocalTime = new Date(dateStr + 'Z')
 
   // Iteratively refine the UTC guess.
   // This uses a fixed-point/Newton-style iterative correction rather than binary search.

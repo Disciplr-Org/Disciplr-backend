@@ -25,6 +25,18 @@ export default [
     },
     rules: {
       ...tseslint.configs.recommended.rules,
+      // Underscore-prefixed bindings are intentionally unused (e.g. stripping
+      // keyHash via destructuring, Express handler signatures).
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none', ignoreRestSiblings: true },
+      ],
+      // TODO(ci): re-enable as 'error' — ~225 pre-existing `any` usages in src/
+      // (excluding tests) predate the lint step added to CI in #1925.
+      '@typescript-eslint/no-explicit-any': 'warn',
+      // `declare global { namespace Express { ... } }` is the documented way
+      // to augment Express request types.
+      '@typescript-eslint/no-namespace': ['error', { allowDeclarations: true }],
       'no-restricted-imports': [
         'error',
         {
@@ -40,6 +52,42 @@ export default [
           ],
         },
       ],
+    },
+  },
+  {
+    // Test suites run under Jest, which injects describe/it/expect/jest as
+    // globals, and lean on loose typing for mocks and fixtures.
+    files: ['src/**/*.test.ts', 'src/**/*.test.js', 'src/tests/**/*.ts', 'src/**/__tests__/**/*.ts', 'src/**/__mocks__/**/*.ts'],
+    languageOptions: {
+      globals: {
+        describe: 'readonly',
+        it: 'readonly',
+        test: 'readonly',
+        expect: 'readonly',
+        jest: 'readonly',
+        beforeAll: 'readonly',
+        beforeEach: 'readonly',
+        afterAll: 'readonly',
+        afterEach: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        setInterval: 'readonly',
+        clearInterval: 'readonly',
+        setImmediate: 'readonly',
+        Buffer: 'readonly',
+        URL: 'readonly',
+        fetch: 'readonly',
+        __dirname: 'readonly',
+        require: 'readonly',
+        module: 'readonly',
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-unused-vars': 'off',
+      '@typescript-eslint/no-require-imports': 'off',
+      '@typescript-eslint/ban-ts-comment': 'off',
+      '@typescript-eslint/no-unsafe-function-type': 'off',
     },
   },
 ];

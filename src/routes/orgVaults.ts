@@ -1,10 +1,9 @@
 import { orgReadRateLimiter, orgWriteRateLimiter } from '../middleware/rateLimiter.js'
-import { Router, Request, Response, NextFunction } from 'express'
+import { Router, Request, Response } from 'express'
 import { authenticate } from '../middleware/auth.js'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { queryParser } from '../middleware/queryParser.js'
 import { applyFilters, applySort, paginateArray, encodeCursor, decodeCursor } from '../utils/pagination.js'
-import { listVaults } from '../services/vaultStore.js'
 import db from '../db/index.js'
 import type { Knex } from 'knex'
 import { createHash } from 'node:crypto'
@@ -57,26 +56,6 @@ orgVaultsRouter.get(
   }),
   async (req: Request, res: Response) => {
     const { orgId } = req.params
-    const dbVaults = await db('vaults')
-      .where({ organization_id: orgId })
-      .whereNull('deleted_at')
-      .select('*')
-    
-    // Map DB fields to the expected Vault shape
-    let result = dbVaults.map(v => ({
-      id: v.id,
-      creator: v.creator,
-      amount: v.amount,
-      status: v.status,
-      startTimestamp: normalizeTimestamp(v.start_date),
-      endTimestamp: normalizeTimestamp(v.end_date),
-      successDestination: v.success_destination,
-      failureDestination: v.failure_destination,
-      verifier: v.verifier,
-      createdAt: normalizeTimestamp(v.created_at),
-      orgId: v.organization_id
-    }))
-
     try {
       const rows = await db("vaults")
         .where("organization_id", orgId)
@@ -364,7 +343,7 @@ orgVaultsRouter.post(
   authenticate,
   requireOrgAccess("owner", "admin"),
   orgWriteRateLimiter,
-  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  async (req: Request, res: Response): Promise<void> => {
     const { orgId } = req.params;
     const userId = req.user?.userId;
     if (!userId) {

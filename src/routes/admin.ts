@@ -4,13 +4,7 @@ import { queryParser } from '../middleware/queryParser.js'
 import { authenticate } from '../middleware/auth.js'
 import { metricsRateLimiter } from '../middleware/rateLimiter.js'
 import { requireStepUp } from '../middleware/stepUp.js'
-import {
-  requireConfirmationToken,
-  issueConfirmationToken,
-  approveConfirmationToken,
-  isDualControlRequired,
-  VALID_DESTRUCTIVE_ACTIONS,
-} from '../middleware/confirmationToken.js'
+import { requireConfirmationToken, issueConfirmationToken, approveConfirmationToken, VALID_DESTRUCTIVE_ACTIONS } from '../middleware/confirmationToken.js'
 import { UserRole, UserStatus } from '../types/user.js'
 import { userService, DeleteResult } from '../services/user.service.js'
 import { forceRevokeUserSessions } from '../services/session.js'
@@ -23,13 +17,6 @@ import {
 } from '../lib/audit-logs.js'
 import { cancelVaultById } from '../services/vaultStore.js'
 import { getDBHealthMetrics, getSlowQueryBuffer } from '../services/dbMetrics.js'
-import {
-  getFlag,
-  setFlag,
-  FeatureFlag,
-  isValidFeatureFlag,
-  getAllFlags,
-} from '../services/featureFlags.js'
 import { pool } from '../db/index.js'
 import { db } from '../db/knex.js'
 import { getAbuseCategoryCounts } from '../security/abuse-monitor.js'
@@ -65,7 +52,6 @@ const ValidOverrideReasonCodes = [
 
 type OverrideReasonCode = (typeof ValidOverrideReasonCodes)[number]
 
-import { resetIdempotencyStore } from '../services/idempotency.js'
 
 // Track processed overrides for idempotency
 const idempotencyStore = new Map<string, unknown>()

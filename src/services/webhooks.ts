@@ -9,7 +9,7 @@ import {
   type EgressTarget,
 } from '../security/egressGuard.js'
 import { db } from '../db/index.js'
-import { applyFieldMasking, FieldPolicy, DEFAULT_FIELD_POLICY, parseFieldPolicy } from '../utils/webhookFieldMasking.js'
+import { applyFieldMasking, FieldPolicy, DEFAULT_FIELD_POLICY } from '../utils/webhookFieldMasking.js'
 import { getTracer } from '../observability/tracing.js'
 
 export interface WebhookDeadLetter {
@@ -860,8 +860,6 @@ export const dispatchWebhookEvent = async (
           attempts,
         }
       } catch (err: any) {
-        const latencyMs = Date.now() - deliveryStart
-
         if (isHalfOpenProbe) {
           inFlightProbes.delete(subscriber.id)
         }

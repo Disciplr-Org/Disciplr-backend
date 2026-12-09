@@ -1,6 +1,5 @@
 import { Knex } from 'knex';
 import { Milestone, MilestoneStatus } from '../types/milestone.js';
-import { randomUUID } from 'node:crypto';
 
 export interface MilestoneEvent {
   id: string;
