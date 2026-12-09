@@ -46,6 +46,7 @@ module.exports = {
     "<rootDir>/src/tests/apiKeys.usageAnalytics.test.ts",
     // node:test API integration suites, run via `npm run test:api`
     "<rootDir>/api/__tests__/contract.test.mjs",
+    "<rootDir>/api/__tests__/onchain.flow.test.mjs",
     "<rootDir>/api/__tests__/expiry.test.mjs",
     "<rootDir>/api/__tests__/fail.test.mjs",
     "<rootDir>/apilib/__tests__/openapi.spec.test.mjs",

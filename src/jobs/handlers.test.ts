@@ -52,7 +52,21 @@ const builder = {
 const trx = jest.fn<(table: string) => typeof builder>(() => builder)
 const transaction = jest.fn(async (callback: (t: typeof trx) => Promise<void>) => callback(trx))
 
-jest.unstable_mockModule('../services/session.js', () => ({ cleanupExpiredSessions }))
+jest.unstable_mockModule('../services/session.js', () => ({
+  cleanupExpiredSessions,
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
+  revokeSession: jest.fn(),
+  revokeAllUserSessions: jest.fn(),
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
+}))
+jest.unstable_mockModule('../services/stepUpStore.js', () => ({
+  cleanupExpiredStepUpNonces: jest.fn(async () => 0),
+  getStepUpStore: jest.fn(),
+  setStepUpStore: jest.fn(),
+}))
 jest.unstable_mockModule('../services/retention.js', () => ({ purgeSoftDeletedVaults }))
 jest.unstable_mockModule('../services/outboxRelay.js', () => ({ relayOutboxBatch }))
 jest.unstable_mockModule('../services/soroban.js', () => ({ submitSlash }))
@@ -207,7 +221,7 @@ describe('createDefaultJobHandlers', () => {
       await run('sessions.cleanup', { batchSize: 250 })
 
       expect(cleanupExpiredSessions).toHaveBeenCalledWith(250)
-      expect(loggedLines(logSpy)).toEqual(['[jobs:sessions.cleanup] deleted=7 batchSize=250 attempt=2'])
+      expect(loggedLines(logSpy)).toEqual(['[jobs:sessions.cleanup] deleted=7 deletedStepUpNonces=0 batchSize=250 attempt=2'])
     })
 
     it('defaults to a batch of 1000', async () => {

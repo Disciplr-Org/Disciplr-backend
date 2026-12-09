@@ -53,6 +53,7 @@ jest.unstable_mockModule('../middleware/stepUp.js', () => ({
 }))
 
 jest.unstable_mockModule('../services/session.js', () => ({
+  recordSession: jest.fn(),
   revokeSession: jest.fn(),
   revokeAllUserSessions: jest.fn(),
 }))

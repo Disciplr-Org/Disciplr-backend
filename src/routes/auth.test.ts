@@ -77,12 +77,19 @@ jest.unstable_mockModule('../middleware/stepUp.js', () => ({
 }))
 
 jest.unstable_mockModule('../services/session.js', () => ({
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
   revokeSession: mockRevokeSession,
   revokeAllUserSessions: mockRevokeAllUserSessions,
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
+  cleanupExpiredSessions: jest.fn(),
 }))
 
 jest.unstable_mockModule('../middleware/rateLimiter.js', () => ({
   authRateLimiter: mockAuthRateLimiter,
+  accountLoginLimiter: mockAuthRateLimiter,
 }))
 
 const { authRouter } = await import('./auth.js')
@@ -153,9 +160,19 @@ describe('authRouter request validation and route handlers', () => {
     })
 
     it('returns 400 when userId-only login has a non-UUID userId', async () => {
-      const res = await request(app)
-        .post('/api/auth/login')
-        .send({ userId: 'not-a-uuid' })
+      // Mock (userId-only) login is opt-in; without the flag the route
+      // returns 403 before validation runs.
+      const previous = process.env.ENABLE_MOCK_LOGIN
+      process.env.ENABLE_MOCK_LOGIN = 'true'
+      let res
+      try {
+        res = await request(app)
+          .post('/api/auth/login')
+          .send({ userId: 'not-a-uuid' })
+      } finally {
+        if (previous === undefined) delete process.env.ENABLE_MOCK_LOGIN
+        else process.env.ENABLE_MOCK_LOGIN = previous
+      }
 
       expect(res.status).toBe(400)
       expect(mockPrisma.user.update).not.toHaveBeenCalled()

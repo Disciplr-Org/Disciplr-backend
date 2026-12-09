@@ -17,6 +17,13 @@ jest.unstable_mockModule('../db/index.js', () => ({
 // Additional mocks required when handlers.ts is imported further down.
 jest.unstable_mockModule('../services/session.js', () => ({
   cleanupExpiredSessions: jest.fn<() => Promise<number>>().mockResolvedValue(0),
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
+  revokeSession: jest.fn(),
+  revokeAllUserSessions: jest.fn(),
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
 }))
 jest.unstable_mockModule('../services/notifications/factory.js', () => ({
   createNotificationService: jest.fn().mockReturnValue({ send: jest.fn() }),

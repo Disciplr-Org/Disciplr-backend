@@ -59,6 +59,13 @@ jest.unstable_mockModule('../../src/services/vaultExpiry.service.js', () => ({
 
 jest.unstable_mockModule('../../src/services/session.js', () => ({
   cleanupExpiredSessions: jest.fn().mockResolvedValue(0),
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
+  revokeSession: jest.fn(),
+  revokeAllUserSessions: jest.fn(),
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
 }))
 
 jest.unstable_mockModule('../../src/services/retention.js', () => ({
