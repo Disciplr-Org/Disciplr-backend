@@ -86,7 +86,7 @@ describe('api keys routes', () => {
     const res = await request(app).post('/').send({ label: 'New Key', scopes: ['read:vaults'] })
     expect(res.status).toBe(201)
     expect(res.body.apiKey).toBe('plain-key')
-    expect(createApiKey).toHaveBeenCalledWith({ label: 'New Key', scopes: ['read:vaults'], userId: 'user-1', orgId: undefined })
+    expect(createApiKey).toHaveBeenCalledWith({ label: 'New Key', scopes: ['read:vaults'], userId: 'user-1', orgId: undefined, expiresAt: null })
   })
 
   it('returns 400 for invalid scope', async () => {

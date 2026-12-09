@@ -1,9 +1,24 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import request from 'supertest'
 import app from '../index.mjs'
 import { getStore } from '../../apilib/store.mjs'
 import { expireOverdueVaults } from '../../apilib/expiry.mjs'
+
+// This suite creates many vaults back to back; with the Postgres store the
+// write rate-limit buckets are shared across suites in the same run, so raise
+// the limits (same approach as contract.test.mjs) to avoid spurious 429s.
+const originalWriteIpMax = process.env.RATE_LIMIT_WRITE_IP_MAX
+const originalWriteAddrMax = process.env.RATE_LIMIT_WRITE_ADDR_MAX
+process.env.RATE_LIMIT_WRITE_IP_MAX = '1000'
+process.env.RATE_LIMIT_WRITE_ADDR_MAX = '1000'
+
+after(() => {
+  if (originalWriteIpMax === undefined) delete process.env.RATE_LIMIT_WRITE_IP_MAX
+  else process.env.RATE_LIMIT_WRITE_IP_MAX = originalWriteIpMax
+  if (originalWriteAddrMax === undefined) delete process.env.RATE_LIMIT_WRITE_ADDR_MAX
+  else process.env.RATE_LIMIT_WRITE_ADDR_MAX = originalWriteAddrMax
+})
 
 test('Vault expiry suite', async (t) => {
   const store = await getStore()

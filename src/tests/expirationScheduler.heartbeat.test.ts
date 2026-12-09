@@ -11,8 +11,25 @@ const mockKnexIndexChain: any = {
   select: jest.fn().mockReturnThis(),
   first: jest.fn(),
   then: jest.fn((resolve: any) => resolve([])),
+  // Used by runExpirationCheck's heartbeat lock + expired-vault batch query
+  ignore: jest.fn().mockResolvedValue(true),
+  forUpdate: jest.fn().mockReturnThis(),
+  noWait: jest.fn().mockReturnThis(),
+  update: jest.fn().mockResolvedValue(1),
+  whereRaw: jest.fn().mockReturnThis(),
+  whereExists: jest.fn().mockReturnThis(),
+  whereNotExists: jest.fn().mockReturnThis(),
+  orderBy: jest.fn().mockReturnThis(),
+  skipLocked: jest.fn().mockReturnThis(),
 }
 const mockKnexIndex = jest.fn(() => mockKnexIndexChain) as any
+
+// runExpirationCheck now does all of its work inside db.transaction().
+const mockTrx = jest.fn(() => mockKnexIndexChain) as any
+mockTrx.commit = jest.fn<any>().mockResolvedValue(undefined)
+mockTrx.rollback = jest.fn<any>().mockResolvedValue(undefined)
+mockTrx.raw = jest.fn()
+mockKnexIndex.transaction = jest.fn(async () => mockTrx)
 
 const mockKnexKnexChain: any = {
   where: jest.fn().mockReturnThis(),
@@ -25,6 +42,7 @@ const mockKnexKnexChain: any = {
   then: jest.fn((resolve: any) => resolve([])),
 }
 const mockKnexKnex = jest.fn(() => mockKnexKnexChain) as any
+mockKnexKnex.migrate = { list: jest.fn<any>().mockResolvedValue([[], []]) }
 
 jest.unstable_mockModule('../db/index.js', () => ({
   default: mockKnexIndex,
@@ -33,6 +51,11 @@ jest.unstable_mockModule('../db/index.js', () => ({
 
 jest.unstable_mockModule('../db/knex.js', () => ({
   db: mockKnexKnex,
+}))
+
+jest.unstable_mockModule('../services/deferredReminders.service.js', () => ({
+  getPendingCount: jest.fn<any>().mockResolvedValue(0),
+  getDueCount: jest.fn<any>().mockResolvedValue(0),
 }))
 
 jest.unstable_mockModule('../lib/prisma.js', () => ({
@@ -55,12 +78,16 @@ const { startExpirationChecker, stopExpirationChecker } = await import('./../ser
 const { healthService } = await import('./../services/healthService.js')
 
 // Helper to flush promises
-const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 10))
+// setImmediate is not faked (see useFakeTimers below), so this drains the
+// async chain in runExpirationCheck without relying on the faked setTimeout.
+const flushPromises = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+}
 
 describe('expirationScheduler and healthService heartbeat integration', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
     delete process.env.SCHEDULER_DEGRADED_THRESHOLD_MS
     delete process.env.SCHEDULER_DOWN_THRESHOLD_MS
   })
@@ -78,7 +105,8 @@ describe('expirationScheduler and healthService heartbeat integration', () => {
     jest.advanceTimersByTime(1)
     await flushPromises()
 
-    expect(mockKnexIndex).toHaveBeenCalledWith('scheduler_heartbeats')
+    expect(mockKnexIndex.transaction).toHaveBeenCalled()
+    expect(mockTrx).toHaveBeenCalledWith('scheduler_heartbeats')
     expect(mockKnexIndexChain.insert).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'expiration_scheduler',
