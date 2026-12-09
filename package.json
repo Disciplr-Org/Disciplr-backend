@@ -51,7 +51,7 @@
     "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.3",
     "knex": "^3.3.0",
-    "nodemailer": "^9.0.6",
+    "nodemailer": "^10.6.5",
     "pg": "^8.20.0",
     "pino": "^9.4.0",
     "prom-client": "^15.0.0",
@@ -98,6 +98,9 @@
     "postcss": "^8.5.18",
     "flatted": "^3.4.0",
     "path-to-regexp": "^0.1.13",
-    "js-yaml": "^3.15.0"
+    "js-yaml": "^3.15.0",
+    "toml": "^5.0.1",
+    "effect": "^3.22.6",
+    "deepmerge-ts": "^8.0.2"
   }
 }
