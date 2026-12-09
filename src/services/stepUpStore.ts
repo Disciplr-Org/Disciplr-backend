@@ -4,16 +4,23 @@ export interface StepUpNonce {
   nonce: string
   userId: string
   expiresAt: Date
+  /** Destructive action this nonce is bound to; undefined when not action-bound. */
+  action?: string
 }
 
 export interface StepUpConsumeOptions {
   userId?: string
+  /**
+   * Action the caller is performing. A nonce bound to a different action is
+   * rejected (and not consumed); unbound nonces are accepted for any action.
+   */
+  action?: string
   now?: Date
   maxRemainingAgeMs?: number
 }
 
 export interface StepUpStore {
-  issue(nonce: string, userId: string, expiresAt: Date): Promise<void>
+  issue(nonce: string, userId: string, expiresAt: Date, action?: string): Promise<void>
   consume(nonce: string, options?: StepUpConsumeOptions): Promise<StepUpNonce | null>
   deleteExpired(batchSize?: number, now?: Date): Promise<number>
 }
@@ -22,14 +29,16 @@ interface StepUpNonceRow {
   nonce: string
   user_id: string
   expires_at: Date | string
+  action?: string | null
 }
 
 export class PostgresStepUpStore implements StepUpStore {
-  async issue(nonce: string, userId: string, expiresAt: Date): Promise<void> {
+  async issue(nonce: string, userId: string, expiresAt: Date, action?: string): Promise<void> {
     await db('step_up_nonces').insert({
       nonce,
       user_id: userId,
       expires_at: expiresAt,
+      action: action ?? null,
     })
   }
 
@@ -43,6 +52,13 @@ export class PostgresStepUpStore implements StepUpStore {
       query.where({ user_id: options.userId })
     }
 
+    if (options.action !== undefined) {
+      const action = options.action
+      query.where((builder) => {
+        builder.whereNull('action').orWhere('action', action)
+      })
+    }
+
     if (options.maxRemainingAgeMs !== undefined) {
       query.where(
         'expires_at',
@@ -51,7 +67,7 @@ export class PostgresStepUpStore implements StepUpStore {
       )
     }
 
-    const deleted = await query.delete().returning(['nonce', 'user_id', 'expires_at']) as StepUpNonceRow[]
+    const deleted = await query.delete().returning(['nonce', 'user_id', 'expires_at', 'action']) as StepUpNonceRow[]
     const row = deleted[0]
     if (!row) {
       return null
@@ -61,6 +77,7 @@ export class PostgresStepUpStore implements StepUpStore {
       nonce: row.nonce,
       userId: row.user_id,
       expiresAt: row.expires_at instanceof Date ? row.expires_at : new Date(row.expires_at),
+      ...(row.action ? { action: row.action } : {}),
     }
   }
 
@@ -77,8 +94,8 @@ export class PostgresStepUpStore implements StepUpStore {
 export class InMemoryStepUpStore implements StepUpStore {
   private readonly nonces = new Map<string, StepUpNonce>()
 
-  async issue(nonce: string, userId: string, expiresAt: Date): Promise<void> {
-    this.nonces.set(nonce, { nonce, userId, expiresAt: new Date(expiresAt) })
+  async issue(nonce: string, userId: string, expiresAt: Date, action?: string): Promise<void> {
+    this.nonces.set(nonce, { nonce, userId, expiresAt: new Date(expiresAt), ...(action ? { action } : {}) })
   }
 
   async consume(nonce: string, options: StepUpConsumeOptions = {}): Promise<StepUpNonce | null> {
@@ -89,6 +106,7 @@ export class InMemoryStepUpStore implements StepUpStore {
       !entry ||
       entry.expiresAt <= now ||
       (options.userId !== undefined && entry.userId !== options.userId) ||
+      (options.action !== undefined && entry.action !== undefined && entry.action !== options.action) ||
       (options.maxRemainingAgeMs !== undefined &&
         entry.expiresAt.getTime() > now.getTime() + options.maxRemainingAgeMs)
     ) {

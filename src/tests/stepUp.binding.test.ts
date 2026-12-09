@@ -4,6 +4,11 @@ import { requireStepUp } from '../middleware/stepUp.js'
 import { generateAccessToken } from '../lib/auth-utils.js'
 import { UserRole } from '../types/user.js'
 import { Request, Response, NextFunction } from 'express'
+import { InMemoryStepUpStore, setStepUpStore } from '../services/stepUpStore.js'
+
+// Step-up nonces are Postgres-backed by default (#1939); use the in-memory
+// store so these unit tests do not need a database.
+setStepUpStore(new InMemoryStepUpStore())
 
 /**
  * Step-up token binding and replay-window security tests.
@@ -265,9 +270,11 @@ describe('Step-up token replay window', () => {
     const token = await AuthService.issueStepUpChallenge('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:05:00.000Z'))
-    
+
+    // expiresAt is exclusive in StepUpStore (Postgres: expires_at > now), so a
+    // token presented exactly at its expiry instant is rejected, as the title says.
     const result = await AuthService.validateStepUpSession(token.nonce, 300)
-    expect(result).not.toBeNull()
+    expect(result).toBeNull()
   })
 
   it('rejects token 1ms after expiry boundary', async () => {

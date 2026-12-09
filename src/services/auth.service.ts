@@ -358,10 +358,10 @@ export class AuthService {
         await revokeAllUserSessions(userId)
     }
 
-    static async issueStepUpChallenge(userId: string, _action?: string) {
+    static async issueStepUpChallenge(userId: string, action?: string) {
         const nonce = randomUUID()
         const expiresAt = new Date(Date.now() + STEP_UP_TTL_SECONDS * 1000)
-        await getStepUpStore().issue(nonce, userId, expiresAt)
+        await getStepUpStore().issue(nonce, userId, expiresAt, action)
 
         return {
             nonce,
@@ -375,9 +375,10 @@ export class AuthService {
         return (await getStepUpStore().consume(nonce, { userId })) !== null
     }
 
-    static async validateStepUpSession(sessionId: string, maxAgeSeconds = STEP_UP_TTL_SECONDS) {
+    static async validateStepUpSession(sessionId: string, maxAgeSeconds = STEP_UP_TTL_SECONDS, action?: string) {
         const entry = await getStepUpStore().consume(sessionId, {
             maxRemainingAgeMs: maxAgeSeconds * 1000,
+            action,
         })
         return entry ? { userId: entry.userId, sessionId } : null
     }
