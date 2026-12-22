@@ -8,7 +8,7 @@ import { setServerForTests } from '../../apilib/soroban.mjs'
 import { resetMemoryBuckets } from '../../apilib/rateLimit.mjs'
 
 const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
-const { Keypair, Account, TransactionBuilder, StrKey, xdr } = sdk
+const { Keypair, Account, TransactionBuilder, StrKey, authorizeInvocation, xdr } = sdk
 
 const PASS = 'Test SDF Network ; September 2015'
 const creatorKp = Keypair.random()
@@ -275,5 +275,62 @@ describe('on-chain flow', () => {
     })
     expect(replay.status).toBe(200)
     expect(server.sendTransaction.mock.callCount()).toBe(1)
+  })
+
+  it('extend_deadline requires creator and verifier signatures, updates endDate, and is idempotent', async () => {
+    const v = await createAndStake()
+    const id = v.id
+    const originalEndDate = v.endDate
+    const stored = await memory.getVault(id)
+    const originalMilestoneDueDate = stored.milestones[0].dueDate
+    stored.milestones[0].dueDate = new Date(Date.parse(originalEndDate) + 2 * 86400000).toISOString()
+    await memory.saveVault(stored)
+    const beforeMilestone = new Date(Date.parse(originalEndDate) + 86400000).toISOString()
+    const invalid = await request(app).post(`/api/v1/vaults/${id}/onchain/extend-deadline`).send({ newEndDate: beforeMilestone })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.error).toMatch(/every milestone dueDate/)
+    stored.milestones[0].dueDate = originalMilestoneDueDate
+    await memory.saveVault(stored)
+
+    const originalPrepare = server.prepareTransaction
+    server.prepareTransaction = async (tx) => {
+      const op = tx.operations[0]
+      if (op.func.invokeContract().functionName().toString() === 'extend_deadline') {
+        const root = new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(op.func.invokeContract()),
+          subInvocations: [],
+        })
+        op.auth = [await authorizeInvocation(verifierKp, 100, root, undefined, PASS)]
+      }
+      return originalPrepare(tx)
+    }
+
+    const newEndDate = new Date(Date.parse(originalEndDate) + 86400000).toISOString()
+    const built = await request(app).post(`/api/v1/vaults/${id}/onchain/extend-deadline`).send({ newEndDate })
+    expect(built.status).toBe(200)
+    expect(built.body.onChain.operation).toBe('extend_deadline')
+    const signed = sign(built.body.onChain.xdr, creatorKp)
+    const submitted = await request(app).post(`/api/v1/vaults/${id}/onchain/submit`).send({
+      signedXdr: signed.signedXdr,
+      operation: 'extend_deadline',
+      newEndDate,
+    })
+    expect(submitted.status).toBe(200)
+    expect(submitted.body.data.endDate).toBe(newEndDate)
+    expect(submitted.body.activity).toMatchObject({
+      hash: signed.hash,
+      type: 'deadline_extended',
+      status: 'confirmed',
+      memo: 'Vault deadline extended on-chain',
+    })
+
+    const replay = await request(app).post(`/api/v1/vaults/${id}/onchain/submit`).send({
+      signedXdr: signed.signedXdr,
+      operation: 'extend_deadline',
+      newEndDate,
+    })
+    expect(replay.status).toBe(200)
+    expect(replay.body.activity.hash).toBe(signed.hash)
+    expect(server.sendTransaction.mock.callCount()).toBe(3)
   })
 })
