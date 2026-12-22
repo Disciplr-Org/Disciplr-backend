@@ -8,7 +8,7 @@ import {
 } from '../db/database.js'
 import type { VaultAnalytics, VaultAnalyticsWithPeriod } from '../types/vault.js'
 import { parseAndNormalizeToUTC, utcNow } from '../utils/timestamps.js'
-import { getOrSet, invalidate } from '../lib/cache.js'
+import { getOrSet, invalidate, invalidatePrefix } from '../lib/cache.js'
 import { getOrgAnalyticsBatched } from './analyticsBatchLoader.js'
 import type { OrgVaultAnalytics } from './analyticsBatchLoader.js'
 import { listVaultsByOrg } from './vaultStore.js'
@@ -259,6 +259,7 @@ export async function getCapitalAnalytics(period: string = "all"): Promise<{
 export async function updateAnalyticsSummary(orgId?: string): Promise<void> {
   await dbUpdateSummary()
   await invalidate('analytics:overall', orgId)
+  await invalidatePrefix('analytics:', orgId)
 }
 
 /**
