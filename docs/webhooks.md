@@ -146,6 +146,14 @@ should paginate by narrowing the time range.
 Each replay writes an audit log entry with action `webhook.window_replay`,
 including `startTime`, `endTime`, `count`, `successCount`, and `failureCount`.
 
+### Vault Outbox Replay (Admin)
+
+`POST /api/admin/vaults/:id/replay-events` replays stored `vault_outbox`
+events for one vault, in `created_at` order. The `vaultId` lookup uses the
+expression index `idx_vault_outbox_vault_id_created_at` on
+`((payload->'data'->>'vaultId'), created_at)`, added by migration
+`20261223000000_add_vault_outbox_vault_id_index.cjs`.
+
 ---
 
 When a delivery permanently fails (exhausts retries) or is short-circuited by an open breaker, the failed delivery is persisted to the `webhook_dead_letters` table for later inspection and replay. For operational remediation, triage, and replay runbooks, refer to [Runbook: Replaying Webhook Dead Letters](runbooks/webhook-dead-letters.md).
