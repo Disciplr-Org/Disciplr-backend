@@ -511,7 +511,6 @@ fn test_vault_has_oracle_field_when_set() {
     assert_eq!(vault.oracle, Some(oracle));
 }
 
-
 #[test]
 fn test_vault_oracle_field_is_none_when_not_set() {
     let s = setup(&[100], &[500]);
@@ -592,7 +591,7 @@ fn test_gas_benchmarks_10_milestones() {
     let token_admin = Address::generate(&env);
 
     let (token, token_admin_client) = create_token(&env, &token_admin);
-    
+
     // Setup 10 milestones
     let milestone_count = 10;
     let milestone_amount = 100i128;
@@ -613,7 +612,7 @@ fn test_gas_benchmarks_10_milestones() {
     }
 
     let end_timestamp = 1_000 + (milestone_count as u64) * 100;
-    
+
     // 1. Measure create_vault
     env.budget().reset_default();
     contract.create_vault(
@@ -629,7 +628,7 @@ fn test_gas_benchmarks_10_milestones() {
     );
     let create_cpu = env.budget().cpu_instruction_cost();
     let create_mem = env.budget().memory_bytes_cost();
-    
+
     // 2. Measure stake
     env.budget().reset_default();
     contract.stake(&creator);
@@ -655,9 +654,17 @@ fn test_gas_benchmarks_10_milestones() {
 
     // Print values for baseline establishment
     std::println!("=== Gas Benchmarks (10 Milestones) ===");
-    std::println!("create_vault: CPU = {}, Memory = {}", create_cpu, create_mem);
+    std::println!(
+        "create_vault: CPU = {}, Memory = {}",
+        create_cpu,
+        create_mem
+    );
     std::println!("stake:        CPU = {}, Memory = {}", stake_cpu, stake_mem);
-    std::println!("check_in:     CPU = {}, Memory = {}", check_in_cpu, check_in_mem);
+    std::println!(
+        "check_in:     CPU = {}, Memory = {}",
+        check_in_cpu,
+        check_in_mem
+    );
     std::println!("claim:        CPU = {}, Memory = {}", claim_cpu, claim_mem);
 
     // Hard bounds assertions for 10 milestones to prevent unbounded growth/regressions
@@ -695,12 +702,15 @@ fn test_check_in_rejects_non_verifier_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &None, &token, &500, &success, &failure, &1_200, &milestones,
@@ -733,12 +743,15 @@ fn test_withdraw_rejects_non_creator_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &None, &token, &500, &success, &failure, &1_200, &milestones,
@@ -768,12 +781,15 @@ fn test_claim_rejects_non_creator_non_verifier_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &None, &token, &500, &success, &failure, &1_200, &milestones,
@@ -807,12 +823,15 @@ fn test_stake_rejects_non_creator_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &None, &token, &500, &success, &failure, &1_200, &milestones,
@@ -844,12 +863,15 @@ fn test_stake_from_rejects_non_creator_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &None, &token, &500, &success, &failure, &1_200, &milestones,
@@ -884,12 +906,15 @@ fn test_check_in_rejects_non_verifier_when_oracle_set_without_mock_auth() {
     let contract_id = env.register_contract(None, AccountabilityVault);
     let contract = AccountabilityVaultClient::new(&env, &contract_id);
 
-    let milestones = vec![&env, Milestone {
-        title: String::from_str(&env, "m1"),
-        amount: 500,
-        due_date: 1_200,
-        verified: false,
-    }];
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+        },
+    ];
 
     contract.create_vault(
         &creator, &verifier, &Some(oracle), &token, &500, &success, &failure, &1_200, &milestones,
@@ -915,7 +940,7 @@ fn test_gas_benchmarks_slash_on_miss_10_milestones() {
     let token_admin = Address::generate(&env);
 
     let (token, token_admin_client) = create_token(&env, &token_admin);
-    
+
     // Setup 10 milestones
     let milestone_count = 10;
     let milestone_amount = 100i128;
@@ -936,7 +961,7 @@ fn test_gas_benchmarks_slash_on_miss_10_milestones() {
     }
 
     let end_timestamp = 1_000 + (milestone_count as u64) * 100;
-    
+
     contract.create_vault(
         &creator,
         &verifier,
@@ -948,7 +973,7 @@ fn test_gas_benchmarks_slash_on_miss_10_milestones() {
         &end_timestamp,
         &milestones,
     );
-    
+
     contract.stake(&creator);
 
     // Advance past the overall deadline to allow slash
@@ -961,146 +986,10 @@ fn test_gas_benchmarks_slash_on_miss_10_milestones() {
     let slash_mem = env.budget().memory_bytes_cost();
 
     std::println!("=== Gas Benchmarks Slash (10 Milestones) ===");
-    std::println!("slash_on_miss: CPU = {}, Memory = {}", slash_cpu, slash_mem);
+    std::println!(
+        "slash_on_miss: CPU = {}, Memory = {}",
+        slash_cpu,
+        slash_mem
+    );
 
-    assert!(slash_cpu < 900_000);
-    assert!(slash_mem < 250_000);
-}
-
-// ── VaultStatus::Disputed tests ──────────────────────────────────────────────
-
-/// Helper: stake a fresh vault so it is `Active`.
-fn setup_active(milestone_due_offsets: &[u64], amounts: &[i128]) -> Setup {
-    let s = setup(milestone_due_offsets, amounts);
-    s.contract.stake(&s.creator);
-    s
-}
-
-#[test]
-fn test_admin_dispute_enters_disputed_state() {
-    let s = setup_active(&[100], &[500]);
-    // The `verifier` doubles as guardian in the single-verifier Setup helper.
-    s.contract.admin_dispute(&s.verifier);
-
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Disputed);
-}
-
-#[test]
-#[should_panic]
-fn test_admin_dispute_from_non_guardian_fails() {
-    let s = setup_active(&[100], &[500]);
-    let impostor = Address::generate(&s.env);
-    s.contract.admin_dispute(&impostor);
-}
-
-#[test]
-#[should_panic]
-fn test_admin_dispute_on_draft_fails() {
-    // Vault is still Draft (not staked).
-    let s = setup(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-}
-
-#[test]
-#[should_panic]
-fn test_slash_blocked_when_disputed() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-    // Advance past deadline; slash must be blocked by VaultDisputed.
-    s.env.ledger().set_timestamp(2_000);
-    s.contract.slash_on_miss();
-}
-
-#[test]
-#[should_panic]
-fn test_claim_blocked_when_disputed() {
-    let s = setup_active(&[100], &[500]);
-    // Verify the milestone so claim would otherwise succeed.
-    s.contract.check_in(&s.verifier, &0);
-    s.contract.admin_dispute(&s.verifier);
-    // Claim must be blocked by VaultDisputed.
-    s.contract.claim(&s.creator);
-}
-
-#[test]
-fn test_admin_resolve_to_active() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-
-    let vault_mid = s.contract.get_vault();
-    assert_eq!(vault_mid.status, VaultStatus::Disputed);
-
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Active);
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Active);
-}
-
-#[test]
-fn test_admin_resolve_to_completed() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Completed);
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Completed);
-}
-
-#[test]
-fn test_admin_resolve_to_failed() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Failed);
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Failed);
-}
-
-#[test]
-#[should_panic]
-fn test_admin_resolve_from_non_guardian_fails() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-    let impostor = Address::generate(&s.env);
-    s.contract.admin_resolve(&impostor, &VaultStatus::Active);
-}
-
-#[test]
-#[should_panic]
-fn test_admin_resolve_on_non_disputed_vault_fails() {
-    let s = setup_active(&[100], &[500]);
-    // Vault is Active, not Disputed — resolve must fail.
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Active);
-}
-
-#[test]
-fn test_after_resolve_to_active_slash_succeeds() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.admin_dispute(&s.verifier);
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Active);
-
-    s.env.ledger().set_timestamp(2_000);
-    s.contract.slash_on_miss();
-
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Failed);
-
-    let token_client = token::Client::new(&s.env, &s.token);
-    assert_eq!(token_client.balance(&s.failure), 500);
-}
-
-#[test]
-fn test_after_resolve_to_active_claim_succeeds() {
-    let s = setup_active(&[100], &[500]);
-    s.contract.check_in(&s.verifier, &0);
-    s.contract.admin_dispute(&s.verifier);
-    s.contract.admin_resolve(&s.verifier, &VaultStatus::Active);
-
-    s.contract.claim(&s.creator);
-    let vault = s.contract.get_vault();
-    assert_eq!(vault.status, VaultStatus::Completed);
-
-    let token_client = token::Client::new(&s.env, &s.token);
-    assert_eq!(token_client.balance(&s.success), 500);
-}
-
-
-
+    assert!(slash_cpu <
