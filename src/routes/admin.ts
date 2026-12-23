@@ -22,7 +22,7 @@ import { db } from '../db/knex.js'
 import { getAbuseCategoryCounts } from '../security/abuse-monitor.js'
 import { CheckpointStore } from '../services/checkpointStore.js'
 import { getLatestListenerLag } from '../services/monitor.js'
-import { generateImpersonationToken } from '../lib/auth-utils.js'
+import { generateImpersonationToken, parseExpiresInToMs } from '../lib/auth-utils.js'
 import { getPrisma } from '../lib/prismaScope.js'
 import { recordSession } from '../services/session.js'
 import { randomUUID } from 'node:crypto'
@@ -950,6 +950,22 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
     }
 
     const targetUserId = req.params.userId
+
+    if (targetUserId === req.user.userId) {
+      await createAuditLog({
+        actor_user_id: req.user.userId,
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: targetUserId,
+        metadata: {
+          impersonator: req.user.userId,
+          target_user: targetUserId,
+          reason: 'cannot_impersonate_self',
+        },
+      })
+      return res.status(403).json({ error: 'Forbidden: Cannot impersonate yourself' })
+    }
+
     const targetUser = await getPrisma().user.findUnique({
       where: { id: targetUserId },
       select: { id: true, role: true }
@@ -959,20 +975,25 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
       return res.status(404).json({ error: 'User not found' })
     }
 
+    if (targetUser.role === UserRole.ADMIN) {
+      await createAuditLog({
+        actor_user_id: req.user.userId,
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: targetUserId,
+        metadata: {
+          impersonator: req.user.userId,
+          target_user: targetUserId,
+          target_role: targetUser.role,
+          reason: 'cannot_impersonate_admin',
+        },
+      })
+      return res.status(403).json({ error: 'Forbidden: Cannot impersonate an admin user' })
+    }
+
     const jti = randomUUID()
     const expiresIn = process.env.JWT_IMPERSONATION_EXPIRES_IN || '15m'
-    let expiresAtMs: number
-    if (expiresIn.endsWith('m')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 60 * 1000
-    } else if (expiresIn.endsWith('h')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 60 * 60 * 1000
-    } else if (expiresIn.endsWith('s')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 1000
-    } else if (expiresIn.endsWith('d')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 24 * 60 * 60 * 1000
-    } else {
-      expiresAtMs = 15 * 60 * 1000 // default 15 minutes
-    }
+    const expiresAtMs = parseExpiresInToMs(expiresIn, 15 * 60 * 1000)
 
     const expiresAt = new Date(Date.now() + expiresAtMs)
     await recordSession(targetUserId, jti, expiresAt)
@@ -980,7 +1001,8 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
     const impersonationToken = generateImpersonationToken(
       req.user.userId,
       targetUserId,
-      targetUser.role
+      targetUser.role,
+      { jti, expiresIn },
     )
 
     // Audit log - impersonation started

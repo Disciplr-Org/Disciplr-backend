@@ -20,7 +20,9 @@ export function resolveVaultActor(req: Request): VaultActor {
   const userId = req.user?.userId ?? req.apiKeyAuth?.userId ?? null
   const role = req.user?.role ?? null
   const orgId = req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? (req as any).orgId ?? null
-  const walletAddress = req.header('x-wallet-address') ?? (req.user as any)?.walletAddress ?? null
+  // Wallet identity for authorization comes only from the verified JWT claim.
+  // The client-supplied x-wallet-address header is never trusted here.
+  const walletAddress = req.user?.walletAddress ?? null
 
   return {
     userId,

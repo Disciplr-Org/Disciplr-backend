@@ -18,6 +18,7 @@ import { createAuditLog } from '../lib/audit-logs.js'
 import { apiKeyIdParamSchema, createApiKeySchema } from '../lib/apiCredentialSchemas.js'
 import { getOrganizationById } from '../services/organization.js'
 import { getOrgMembership } from '../services/membership.js'
+import { requireOrgAccess } from '../middleware/orgAuth.js'
 
 export const apiKeysRouter = Router()
 
@@ -230,3 +231,12 @@ export const getApiKeyUsageHandler = async (req: Request, res: Response, next: N
 
   res.json({ usage })
 }
+
+export const apiKeyUsageRouter = Router({ mergeParams: true })
+
+apiKeyUsageRouter.get(
+  '/',
+  authenticate,
+  requireOrgAccess('owner', 'admin'),
+  getApiKeyUsageHandler,
+)

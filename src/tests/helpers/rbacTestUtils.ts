@@ -20,6 +20,7 @@ export { UserRole }
 export interface TokenGenerationOptions {
   userId?: string
   role: UserRole
+  walletAddress?: string
   expiresIn?: string
   jti?: string
   email?: string
@@ -54,6 +55,7 @@ export function generateValidToken(options: TokenGenerationOptions): string {
     userId: options.userId || 'test-user',
     role: options.role,
     email: options.email || 'test@example.com',
+    ...(options.walletAddress && { walletAddress: options.walletAddress }),
     ...(options.jti && { jti: options.jti })
   }
   

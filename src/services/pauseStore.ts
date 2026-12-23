@@ -64,3 +64,7 @@ export const closePauseStore = async (): Promise<void> => {
     sharedRedisClient = undefined
   }
 }
+
+export const __setPauseStoreRedisClientForTests = (client: typeof sharedRedisClient): void => {
+  sharedRedisClient = client
+}
