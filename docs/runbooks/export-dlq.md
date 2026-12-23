@@ -76,56 +76,28 @@ visible, inspect application logs around `failed_at` for `exports.job_failed`.
 
 ## Remediation
 
-There is currently **no HTTP endpoint** for listing or replaying the persisted
-export DLQ. The service exports `getDlqEntries`, `getDlqEntry`,
-`getDlqDepth`, and `requeueDlqEntry`; the app configures these against
-`export_dlq_entries`. Requeue one reviewed job at a time using the existing
-service method:
+Use the admin-only export DLQ endpoints. They require `authenticate` +
+`requireAdmin` and only expose sanitized DLQ metadata (opaque user tokens, no
+export payload/PII).
 
 ```bash
-# Requires the repository's installed dependencies and DATABASE_URL.
-# Requeue resets attempts and removes the persisted DLQ row. It does not
-# directly enqueue work; startup recovery handles the now-pending export.
-JOB_ID='<job-uuid>' node --import tsx --input-type=module <<'NODE'
-import db from './src/db/index.ts'
-import {
-  configureExportJobRepository,
-  configureDlqRepository,
-  createKnexExportJobRepository,
-  createKnexDlqRepository,
-  getJob,
-  getDlqEntry,
-  requeueDlqEntry,
-} from './src/services/exportQueue.ts'
+# List DLQ entries (limit <= 100). Response: { entries, depth }
+curl -sS --fail-with-body "$API_BASE/api/exports/admin/dlq?limit=50" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | jq
 
-try {
-  configureExportJobRepository(createKnexExportJobRepository(db))
-  configureDlqRepository(createKnexDlqRepository(db))
-  const jobId = process.env.JOB_ID
-  if (!jobId) throw new Error('Set JOB_ID to the export job UUID')
-  if (!(await getDlqEntry(jobId))) throw new Error(`No DLQ entry for ${jobId}`)
-  if (!(await getJob(jobId))) throw new Error(`No export job for ${jobId}; refusing orphan`)
-  if (!(await requeueDlqEntry(jobId))) throw new Error(`Could not requeue ${jobId}`)
-  console.log(`Requeued export ${jobId}; restart one worker instance to recover it`)
-} finally {
-  await db.destroy()
-}
-NODE
+# Inspect one entry
+curl -sS --fail-with-body "$API_BASE/api/exports/admin/dlq/$JOB_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | jq
+
+# Requeue one reviewed entry (returns 202; 404 unknown; 409 if queued/running/done)
+curl -sS --fail-with-body -X POST "$API_BASE/api/exports/admin/dlq/$JOB_ID/requeue" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" | jq
 ```
 
-The command only updates persisted state. `BackgroundJobSystem.start()` calls
-`recoverPendingExportJobs`, which queues pending exports whose attempts are below
-`max_attempts`. Coordinate a restart of **one** worker instance to trigger that
-recovery; avoid simultaneously restarting multiple replicas, since each
-instance has its own in-memory queue and performs startup recovery.
-
-Verify the job becomes `pending` and then advances to `running` or `done`:
-
-```bash
-curl -sS --fail-with-body "$API_BASE/api/exports/status/$JOB_ID" \
-  -H "Authorization: Bearer $EXPORT_OWNER_OR_ADMIN_TOKEN" | jq
-```
-
+`POST /api/exports/admin/dlq/:jobId/requeue` resets attempts, removes the DLQ row,
+enqueues `export.generate` through the job system, and writes an
+`export.dlq.requeue` audit log entry. Do not requeue orphaned entries (missing
+`export_jobs` record); the endpoint returns 404 in that case.
 ## Rollback
 
 Requeue is not automatically reversible: it removes the DLQ row and resets the
@@ -174,3 +146,5 @@ Never include bearer tokens or raw user identifiers in the incident record.
 - [ ] Check logs for new `exports.job_failed` events.
 - [ ] Record affected job IDs, actions, and outcome; file a follow-up for recurring failures.
 - [ ] Review whether alerting, retry policy, or export tests need improvement.
+
+

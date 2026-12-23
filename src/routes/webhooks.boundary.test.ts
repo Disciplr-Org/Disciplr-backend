@@ -50,6 +50,7 @@ jest.unstable_mockModule('../lib/audit-logs.js', () => ({
 jest.unstable_mockModule('../services/webhooks.js', () => ({
   addSubscriber: mockAddSubscriber,
   listSubscribers: mockListSubscribers,
+  listDeliveryAttempts: jest.fn(),
   removeSubscriberForOrg: mockRemoveSubscriberForOrg,
   rotateSubscriberSecret: mockRotateSubscriberSecret,
   updateSubscriber: mockUpdateSubscriber,

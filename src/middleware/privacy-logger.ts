@@ -38,6 +38,15 @@ export const SENSITIVE_KEYS = new Set([
 
 const EMAIL_RE = /[^@\s]+@[^@\s]+\.[^@\s]+/
 const JWT_RE = /^[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/
+const URL_CREDENTIALS_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi
+const URL_TOKEN_PARAM_RE = /([?&](?:access_token|refresh_token|id_token|token|api_key|apikey|key|secret|password|passwd|auth|authorization|signature|sig|credential|credentials)=)[^&#\s'"]+/gi
+
+/** Masks embedded URL credentials (`user:pass@`) and token-like query params. */
+export function redactUrlSecrets(text: string): string {
+  return text
+    .replace(URL_CREDENTIALS_RE, `$1${REDACTED}@`)
+    .replace(URL_TOKEN_PARAM_RE, `$1${REDACTED}`)
+}
 
 /** Normalize a key by lowering case and stripping separators. */
 function normalizeKey(key: string): string {
@@ -136,12 +145,14 @@ export function redact<T>(
   if (typeof value !== 'object') {
     if (typeof value === 'string') {
       // Truncate before regex to prevent ReDoS on adversarially long strings
-      const sample =
-        value.length > REDACT_MAX_STRING_LENGTH
-          ? value.slice(0, REDACT_MAX_STRING_LENGTH)
-          : value
-      if (EMAIL_RE.test(sample) || JWT_RE.test(sample)) {
+      const truncated = value.length > REDACT_MAX_STRING_LENGTH
+      const sample = truncated ? value.slice(0, REDACT_MAX_STRING_LENGTH) : value
+      const sanitized = redactUrlSecrets(sample)
+      if (EMAIL_RE.test(sanitized) || JWT_RE.test(sanitized)) {
         return REDACTED as unknown as T
+      }
+      if (sanitized !== sample) {
+        return (truncated ? sanitized + value.slice(REDACT_MAX_STRING_LENGTH) : sanitized) as unknown as T
       }
     }
     return value

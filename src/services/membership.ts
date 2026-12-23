@@ -86,8 +86,9 @@ export const resolveEffectiveOrgRole = async (
 
 export const createMembership = async (
   input: CreateMembershipInput,
+  trx?: Knex.Transaction,
 ): Promise<Membership> => {
-  const [membership] = await db('memberships')
+  const [membership] = await (trx ?? db)('memberships')
     .insert({
       user_id: input.user_id,
       organization_id: input.organization_id,
@@ -105,6 +106,53 @@ export const listUserMemberships = async (
   userId: string,
 ): Promise<Membership[]> => {
   return db('memberships').where({ user_id: userId }).select('*')
+}
+
+export interface UserOrganizationSummary {
+  id: string
+  name: string
+  slug: string
+  role: string
+}
+
+export const listUserOrganizations = async (
+  userId: string,
+  options: { limit?: number } = {},
+): Promise<UserOrganizationSummary[]> => {
+  const rows = await db('memberships')
+    .join('organizations', 'memberships.organization_id', 'organizations.id')
+    .where({ 'memberships.user_id': userId })
+    .select(
+      'organizations.id',
+      'organizations.name',
+      'organizations.slug',
+      'memberships.role',
+    )
+
+  const byOrg = new Map<string, UserOrganizationSummary>()
+  for (const row of rows as UserOrganizationSummary[]) {
+    const existing = byOrg.get(row.id)
+    if (!existing) {
+      byOrg.set(row.id, {
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        role: row.role,
+      })
+    } else {
+      existing.role = pickHigherOrgRole(existing.role, row.role)
+    }
+  }
+
+  const sorted = Array.from(byOrg.values()).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )
+
+  if (options.limit !== undefined) {
+    return sorted.slice(0, options.limit)
+  }
+
+  return sorted
 }
 
 export const listOrgMemberships = async (
@@ -133,24 +181,46 @@ export const listOrgMemberships = async (
 }
 
 /**
- * Look up the org-membership row binding a user to an organization.
+ * Look up the effective org-membership row binding a user to an organization
+ * across both org-level and team-level grants (highest role wins).
  *
  * Authorization decisions on org-scoped resources (e.g. binding an API key to
- * an organization) must be derived from this server-side row — never from
- * client-supplied state. Uses the `org_members` table, the same membership
- * source the org-access middleware authorizes against.
+ * an organization, org access middleware, vault read access) must be derived
+ * from this server-side `memberships` row — never from client-supplied state.
  *
- * @returns The membership row, or `null` when the user is not a member.
+ * @returns The highest-ranked membership row, or `null` when the user is not a member.
+ */
+export const getEffectiveOrgMembership = async (
+  orgId: string,
+  userId: string,
+): Promise<Membership | null> => {
+  const memberships = await db('memberships')
+    .where({ organization_id: orgId, user_id: userId })
+    .select('*')
+
+  if (!memberships || memberships.length === 0) {
+    return null
+  }
+
+  return memberships.reduce<Membership>(
+    (highest, current) =>
+      getOrgRoleRank(current.role) > getOrgRoleRank(highest.role)
+        ? current
+        : highest,
+    memberships[0],
+  )
+}
+
+/**
+ * Look up the effective org-membership row binding a user to an organization.
+ *
+ * @returns The highest-ranked membership row, or `null` when the user is not a member.
  */
 export const getOrgMembership = async (
   orgId: string,
   userId: string,
 ): Promise<Membership | null> => {
-  const membership = await db('org_members')
-    .where({ org_id: orgId, user_id: userId })
-    .first()
-
-  return membership ?? null
+  return getEffectiveOrgMembership(orgId, userId)
 }
 
 export const getUserOrganizationRole = async (

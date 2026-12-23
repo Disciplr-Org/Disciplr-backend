@@ -2607,3 +2607,102 @@ fn test_dispute_without_checkin_record_rejected() {
         .try_dispute_milestone(&s.vault_id, &s.creator, &0);
     assert_eq!(res, Err(Ok(Error::MilestoneNotDisputable)));
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// get_unverified_milestone_indices tests
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn test_get_unverified_milestone_indices_all_unverified() {
+    // All milestones start unverified; expect all indices returned in ascending order.
+    let s = setup(&[100, 200, 300], &[100, 200, 300]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    let indices = s
+        .contract
+        .get_unverified_milestone_indices(&s.vault_id);
+    assert_eq!(indices.len(), 3);
+    assert_eq!(indices.get(0).unwrap(), 0u32);
+    assert_eq!(indices.get(1).unwrap(), 1u32);
+    assert_eq!(indices.get(2).unwrap(), 2u32);
+}
+
+#[test]
+fn test_get_unverified_milestone_indices_mixed_after_check_in() {
+    // After check_in on milestones 0 and 2, only index 1 remains unverified.
+    let s = setup(&[100, 200, 300], &[100, 200, 300]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &0, &evidence_hash(&s.env, 0));
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &2, &evidence_hash(&s.env, 2));
+
+    let indices = s
+        .contract
+        .get_unverified_milestone_indices(&s.vault_id);
+    assert_eq!(indices.len(), 1);
+    assert_eq!(indices.get(0).unwrap(), 1u32);
+}
+
+#[test]
+fn test_get_unverified_milestone_indices_all_verified_returns_empty() {
+    // Once every milestone is verified, the function returns an empty Vec.
+    let s = setup(&[100, 200], &[100, 200]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &0, &evidence_hash(&s.env, 0));
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &1, &evidence_hash(&s.env, 1));
+
+    let indices = s
+        .contract
+        .get_unverified_milestone_indices(&s.vault_id);
+    assert_eq!(indices.len(), 0);
+}
+
+#[test]
+fn test_get_unverified_milestone_indices_disputed_milestone_reappears() {
+    // A milestone that was verified and then disputed (verified reset to false)
+    // must show up again in the unverified index list.
+    let s = setup(&[100, 200], &[10_000, 20_000]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    // Verify both milestones.
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &0, &evidence_hash(&s.env, 0));
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &1, &evidence_hash(&s.env, 1));
+
+    // Both are now verified — indices list should be empty.
+    let before_dispute = s
+        .contract
+        .get_unverified_milestone_indices(&s.vault_id);
+    assert_eq!(before_dispute.len(), 0);
+
+    // Creator disputes milestone 0 within the dispute window (default 86_400s).
+    s.contract
+        .dispute_milestone(&s.vault_id, &s.creator, &0);
+    assert!(!s.contract.get_vault(&s.vault_id).milestones.get(0).unwrap().verified);
+
+    // Now milestone 0 is unverified again — it must reappear.
+    let after_dispute = s
+        .contract
+        .get_unverified_milestone_indices(&s.vault_id);
+    assert_eq!(after_dispute.len(), 1);
+    assert_eq!(after_dispute.get(0).unwrap(), 0u32);
+}
+
+#[test]
+fn test_get_unverified_milestone_indices_unknown_vault_returns_not_initialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+
+    let result = contract
+        .try_get_unverified_milestone_indices(&String::from_str(&env, "no-such-vault"));
+    assert_eq!(result, Err(Ok(Error::NotInitialized)));
+}

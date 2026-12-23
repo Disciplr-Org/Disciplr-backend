@@ -4,11 +4,15 @@ import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { formatValidationError } from '../lib/validation.js'
+import { redact } from '../middleware/privacy-logger.js'
+import { decodeCursor, encodeCursor } from '../utils/pagination.js'
+import type { WebhookDeliveryAttempt } from '../repositories/webhookSubscriberRepository.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { webhookCreateSchema, webhookRotateSchema, webhookUpdateSchema } from '../types/webhook.js'
 import {
   addSubscriber,
   listSubscribers,
+  listDeliveryAttempts,
   removeSubscriberForOrg,
   rotateSubscriberSecret,
   updateSubscriber,
@@ -41,6 +45,65 @@ const serializeSubscription = (subscription: { id: string; url: string; events: 
   orgId: subscription.orgId,
   createdAt: subscription.createdAt,
 })
+
+const MAX_DELIVERY_ERROR_LENGTH = 500
+const DEFAULT_DELIVERY_LIMIT = 25
+const MAX_DELIVERY_LIMIT = 100
+
+const serializeDeliveryAttempt = (attempt: WebhookDeliveryAttempt) => ({
+  id: attempt.id,
+  eventId: attempt.eventId,
+  eventType: attempt.eventType,
+  statusCode: attempt.statusCode,
+  success: attempt.success,
+  latencyMs: attempt.latencyMs,
+  // Redact before truncating so the 500-char cap holds after masking expands values.
+  error: attempt.error === null
+    ? null
+    : redact(attempt.error).slice(0, MAX_DELIVERY_ERROR_LENGTH),
+  attemptNumber: attempt.attemptNumber,
+  attemptedAt: attempt.attemptedAt,
+})
+
+const parseDeliveryLimit = (raw: unknown): number => {
+  if (raw === undefined) return DEFAULT_DELIVERY_LIMIT
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw AppError.validation('limit must be an integer between 1 and 100', { field: 'limit' })
+  }
+  const limit = Number(raw)
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_DELIVERY_LIMIT) {
+    throw AppError.validation('limit must be an integer between 1 and 100', { field: 'limit' })
+  }
+  return limit
+}
+
+const parseDeliverySuccess = (raw: unknown): boolean | undefined => {
+  if (raw === undefined) return undefined
+  if (raw === 'true') return true
+  if (raw === 'false') return false
+  throw AppError.validation('success must be true or false', { field: 'success' })
+}
+
+const parseDeliveryEventType = (raw: unknown): string | undefined => {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || raw.trim() === '' || raw.length > 128) {
+    throw AppError.validation('eventType must be a non-empty string of at most 128 characters', { field: 'eventType' })
+  }
+  return raw
+}
+
+const parseDeliveryCursor = (raw: unknown): { attemptedAt: Date; id: string } | undefined => {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || raw === '') {
+    throw AppError.validation('Invalid cursor', { field: 'cursor' })
+  }
+  try {
+    const { timestamp, id } = decodeCursor(raw)
+    return { attemptedAt: timestamp, id }
+  } catch {
+    throw AppError.validation('Invalid cursor', { field: 'cursor' })
+  }
+}
 
 export const webhookRouter = Router()
 
@@ -124,6 +187,50 @@ webhookRouter.get(
       }
 
       return res.json({ subscription: serializeSubscription(subscription) })
+    } catch (error) {
+      return next(error)
+    }
+  },
+)
+
+webhookRouter.get(
+  '/:id/deliveries',
+  requireOrgAccess('owner', 'admin', 'member'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!validateWebhookIdParam(req.params.id, next)) return
+
+      const orgId = req.query.orgId as string | undefined
+      if (!orgId) {
+        return next(AppError.badRequest('orgId is required'))
+      }
+
+      const limit = parseDeliveryLimit(req.query.limit)
+      const cursor = parseDeliveryCursor(req.query.cursor)
+      const success = parseDeliverySuccess(req.query.success)
+      const eventType = parseDeliveryEventType(req.query.eventType)
+
+      // Same org scoping as GET /:id: a subscriber owned by another org is a 404.
+      const subs = await listSubscribers(orgId)
+      const subscription = subs.find((item) => item.id === req.params.id)
+      if (!subscription) {
+        return next(AppError.notFound('Webhook subscription not found'))
+      }
+
+      const { attempts, hasMore } = await listDeliveryAttempts(req.params.id, {
+        limit,
+        cursor,
+        success,
+        eventType,
+      })
+
+      const deliveries = attempts.map(serializeDeliveryAttempt)
+      const last = attempts[attempts.length - 1]
+      const nextCursor = hasMore && last
+        ? encodeCursor(new Date(last.attemptedAt), last.id)
+        : null
+
+      return res.json({ deliveries, nextCursor })
     } catch (error) {
       return next(error)
     }

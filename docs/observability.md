@@ -200,9 +200,8 @@ Admin debug overrides (require `ADMIN_API_KEY`):
 1. **No OpenTelemetry.** No packages, SDK, or instrumentation. Correlation ID is log-only and not a W3C trace context.
 2. **Correlation ID not returned in responses.** `errorHandler` echoes `x-request-id` but not the generated `correlationId`.
 3. **HTTP RED metrics on wrong registry.** `http_requests_total` / `http_request_duration_seconds` are on the default registry, not the app's `metricsRegistry`, so they are not exposed on `/api/metrics`.
-4. **Duplicate metric registration.** `disciplr_webhook_dispatch_in_flight` and `disciplr_webhook_dispatch_queue_depth` are declared in both `src/routes/metrics.ts` and `src/services/boundedWebhookDispatcher.ts`.
-5. **`job_failed_total` typed as Gauge** despite monotonic-counter semantics.
-6. **No context propagation** to the Horizon listener (separate process) or background jobs (no context field on `InternalQueuedJob`).
+4. **`job_failed_total` typed as Gauge** despite monotonic-counter semantics.
+5. **No context propagation** to the Horizon listener (separate process) or background jobs (no context field on `InternalQueuedJob`).
 
 ---
 

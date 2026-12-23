@@ -1,36 +1,73 @@
 // Cursor pagination tests for GET /vaults and GET /transactions.
-import { describe, test, expect, beforeEach, afterAll } from 'bun:test'
+// Runs under node:test (npm run test:api) for both MemoryStore and PgStore.
+import test, { describe, beforeEach, after } from 'node:test'
+import assert from 'node:assert/strict'
+import request from 'supertest'
+import { randomUUID } from 'node:crypto'
 import { createApp } from '../index.mjs'
-import { MemoryStore, PgStore, resetStore } from '../../apilib/store.mjs'
+import { MemoryStore, PgStore } from '../../apilib/store.mjs'
 import { encodeCursor, decodeCursor, parseLimit } from '../../apilib/pagination.mjs'
+import { truncateDb, closeTestPool } from './helpers/db.mjs'
 
 const CREATOR = 'GBVAQKGA5P4TIZSZJBS5AW3XNJOTYG6I3Y5CLIGCBBUZDHMVF7YE7XCQ'
 const VERIFIER = 'GDLYZ73G3GEF36HBLEBFXOXAP5IXJDRQCRG47JCKR4XAXNOFCU44NZT2'
 
-async function seedVaults(app, count) {
-  const vaults = []
+/**
+ * Seed vault rows directly through the store so tests never depend on demo
+ * data and always create more than one page.
+ */
+async function seedVaults(store, count) {
   const baseTime = new Date('2026-01-01T00:00:00.000Z').getTime()
-  
+  const vaults = []
+
   for (let i = 0; i < count; i++) {
-    // Create vaults with staggered timestamps
-    const startDate = new Date(baseTime + i * 60000).toISOString()
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/vaults',
-      payload: {
-        name: `Vault ${i}`,
-        creator: CREATOR,
-        verifier: VERIFIER,
-        amount: 1000 + i,
-        startDate,
-        endDate: new Date(baseTime + i * 60000 + 86400000).toISOString(),
-        milestones: [{ title: `Milestone ${i}`, amount: 1000 + i, dueDate: startDate }],
-      },
-    })
-    expect(res.statusCode).toBe(201)
-    vaults.push(JSON.parse(res.body).data)
+    const createdAt = new Date(baseTime + i * 60000).toISOString()
+    const id = `vault-${String(i).padStart(8, '0')}`
+    const vault = {
+      id,
+      name: `Vault ${i}`,
+      creator: CREATOR,
+      verifier: VERIFIER,
+      amount: String(1000 + i),
+      startDate: createdAt,
+      endDate: new Date(baseTime + i * 60000 + 86400000).toISOString(),
+      successDestination: CREATOR,
+      failureDestination: VERIFIER,
+      status: 'active',
+      createdAt,
+      milestones: [
+        {
+          id: `${id}-m0`,
+          vaultId: id,
+          title: `Milestone ${i}`,
+          amount: String(1000 + i),
+          dueDate: createdAt,
+          status: 'pending',
+          sortOrder: 0,
+        },
+      ],
+    }
+    await store.createVault(vault)
+    vaults.push(vault)
   }
+
   return vaults
+}
+
+async function seedActivity(store, vaults) {
+  for (const vault of vaults) {
+    await store.addActivity({
+      id: randomUUID(),
+      type: 'create',
+      vaultId: vault.id,
+      amount: vault.amount,
+      status: 'confirmed',
+      hash: 'a'.repeat(64),
+      memo: 'Vault created',
+      createdAt: vault.createdAt,
+      ledger: null,
+    })
+  }
 }
 
 describe('Pagination helpers', () => {
@@ -38,208 +75,252 @@ describe('Pagination helpers', () => {
     const timestamp = '2026-04-01T12:00:00.000Z'
     const id = 'vault-abc123'
     const cursor = encodeCursor(timestamp, id)
-    expect(cursor).toBeDefined()
+    assert.ok(cursor)
     const decoded = decodeCursor(cursor)
-    expect(decoded.timestamp).toBe(timestamp)
-    expect(decoded.id).toBe(id)
+    assert.equal(decoded.timestamp, timestamp)
+    assert.equal(decoded.id, id)
   })
 
   test('decodeCursor rejects malformed input', () => {
-    expect(decodeCursor('notbase64url!!')).toBeNull()
-    expect(decodeCursor('dGVzdA==')).toBeNull() // valid base64 but wrong format
-    expect(decodeCursor('')).toBeNull()
-    expect(decodeCursor(null)).toBeNull()
+    assert.equal(decodeCursor('notbase64url!!'), null)
+    assert.equal(decodeCursor(Buffer.from('test', 'utf8').toString('base64url')), null) // valid base64, wrong shape
+    assert.equal(
+      decodeCursor(Buffer.from(JSON.stringify({ timestamp: '2026-01-01T00:00:00.000Z', id: 'vault-1' }), 'utf8').toString('base64url')),
+      null,
+    )
+    assert.equal(decodeCursor(''), null)
+    assert.equal(decodeCursor(null), null)
   })
 
   test('decodeCursor rejects invalid timestamp', () => {
     const bad = Buffer.from('invalid-date|vault-123', 'utf8').toString('base64url')
-    expect(decodeCursor(bad)).toBeNull()
+    assert.equal(decodeCursor(bad), null)
   })
 
   test('decodeCursor rejects injection attempts', () => {
     const injection = Buffer.from('2026-01-01T00:00:00.000Z|vault-123; DROP TABLE vaults', 'utf8').toString('base64url')
-    expect(decodeCursor(injection)).toBeNull()
+    assert.equal(decodeCursor(injection), null)
   })
 
   test('parseLimit validates range', () => {
-    expect(parseLimit('25')).toBe(25)
-    expect(parseLimit('1')).toBe(1)
-    expect(parseLimit('100')).toBe(100)
-    expect(parseLimit('0')).toBeNull()
-    expect(parseLimit('101')).toBeNull()
-    expect(parseLimit('abc')).toBeNull()
-    expect(parseLimit('-5')).toBeNull()
+    assert.equal(parseLimit('25'), 25)
+    assert.equal(parseLimit('1'), 1)
+    assert.equal(parseLimit('100'), 100)
+    assert.equal(parseLimit('0'), null)
+    assert.equal(parseLimit('101'), null)
+    assert.equal(parseLimit('abc'), null)
+    assert.equal(parseLimit('-5'), null)
   })
 })
 
-async function runTests(storeName, getStore) {
+function runTests(storeName, createStore) {
   describe(`Pagination (${storeName})`, () => {
+    let store
     let app
 
     beforeEach(async () => {
-      await resetStore()
-      app = createApp(getStore)
+      if (storeName === 'postgres') await truncateDb()
+      store = await createStore()
+      app = createApp(async () => store)
     })
 
     test('default limit returns 25 items with nextCursor when more exist', async () => {
-      await seedVaults(app, 30)
-      
-      const res = await app.inject({ method: 'GET', url: '/api/vaults' })
-      expect(res.statusCode).toBe(200)
-      const body = JSON.parse(res.body)
-      expect(body.data).toHaveLength(25)
-      expect(body.count).toBe(25)
-      expect(body.page.limit).toBe(25)
-      expect(body.page.nextCursor).toBeDefined()
+      await seedVaults(store, 30)
+
+      const res = await request(app).get('/api/vaults')
+      assert.equal(res.status, 200)
+      assert.equal(res.body.data.length, 25)
+      assert.equal(res.body.count, 25)
+      assert.equal(res.body.page.limit, 25)
+      assert.ok(res.body.page.nextCursor)
     })
 
     test('following nextCursor returns remaining items', async () => {
-      await seedVaults(app, 30)
-      
-      const page1 = await app.inject({ method: 'GET', url: '/api/vaults?limit=10' })
-      const body1 = JSON.parse(page1.body)
-      expect(body1.data).toHaveLength(10)
-      expect(body1.page.nextCursor).toBeDefined()
-      
-      const page2 = await app.inject({ method: 'GET', url: `/api/vaults?limit=10&cursor=${body1.page.nextCursor}` })
-      const body2 = JSON.parse(page2.body)
-      expect(body2.data).toHaveLength(10)
-      expect(body2.page.nextCursor).toBeDefined()
-      
-      const page3 = await app.inject({ method: 'GET', url: `/api/vaults?limit=10&cursor=${body2.page.nextCursor}` })
-      const body3 = JSON.parse(page3.body)
-      expect(body3.data).toHaveLength(10)
-      expect(body3.page.nextCursor).toBeNull()
+      await seedVaults(store, 30)
+
+      const page1 = await request(app).get('/api/vaults?limit=10')
+      const body1 = page1.body
+      assert.equal(body1.data.length, 10)
+      assert.ok(body1.page.nextCursor)
+
+      const page2 = await request(app).get(`/api/vaults?limit=10&cursor=${body1.page.nextCursor}`)
+      const body2 = page2.body
+      assert.equal(body2.data.length, 10)
+      assert.ok(body2.page.nextCursor)
+
+      const page3 = await request(app).get(`/api/vaults?limit=10&cursor=${body2.page.nextCursor}`)
+      const body3 = page3.body
+      assert.equal(body3.data.length, 10)
+      assert.equal(body3.page.nextCursor, null)
     })
 
     test('pagination returns items in descending (createdAt, id) order', async () => {
-      await seedVaults(app, 50)
-      
+      await seedVaults(store, 50)
+
       const allItems = []
       let cursor = null
-      
+
       for (let i = 0; i < 5; i++) {
         const url = cursor ? `/api/vaults?limit=10&cursor=${cursor}` : '/api/vaults?limit=10'
-        const res = await app.inject({ method: 'GET', url })
-        const body = JSON.parse(res.body)
-        allItems.push(...body.data)
-        cursor = body.page.nextCursor
+        const res = await request(app).get(url)
+        assert.equal(res.status, 200)
+        allItems.push(...res.body.data)
+        cursor = res.body.page.nextCursor
         if (!cursor) break
       }
-      
-      expect(allItems).toHaveLength(50)
-      
-      // Verify descending order
+
+      assert.equal(allItems.length, 50)
+
       for (let i = 1; i < allItems.length; i++) {
         const prev = allItems[i - 1]
         const curr = allItems[i]
         const cmp = prev.createdAt.localeCompare(curr.createdAt)
         if (cmp === 0) {
-          expect(prev.id > curr.id).toBe(true)
+          assert.ok(prev.id > curr.id)
         } else {
-          expect(cmp > 0).toBe(true)
+          assert.ok(cmp > 0)
         }
       }
     })
 
-    test('no duplicate or skipped items across pages', async () => {
-      await seedVaults(app, 50)
-      
-      const allIds = new Set()
+    test('pages through 55 vaults with limit 20 without duplicates or gaps', async () => {
+      const seeded = await seedVaults(store, 55)
+      const seenIds = new Set()
       let cursor = null
-      
+      let pages = 0
+
       for (let i = 0; i < 10; i++) {
-        const url = cursor ? `/api/vaults?limit=10&cursor=${cursor}` : '/api/vaults?limit=10'
-        const res = await app.inject({ method: 'GET', url })
-        const body = JSON.parse(res.body)
-        
-        body.data.forEach((v) => {
-          expect(allIds.has(v.id)).toBe(false)
-          allIds.add(v.id)
-        })
-        
-        cursor = body.page.nextCursor
+        const url = cursor ? `/api/vaults?limit=20&cursor=${cursor}` : '/api/vaults?limit=20'
+        const res = await request(app).get(url)
+        assert.equal(res.status, 200)
+        pages += 1
+
+        for (const vault of res.body.data) {
+          assert.equal(seenIds.has(vault.id), false, `duplicate vault id across pages: ${vault.id}`)
+          seenIds.add(vault.id)
+        }
+
+        cursor = res.body.page.nextCursor
         if (!cursor) break
       }
-      
-      expect(allIds.size).toBe(50)
+
+      assert.equal(pages, 3)
+      assert.equal(seenIds.size, 55)
+      const expectedIds = new Set(seeded.map((v) => v.id))
+      assert.deepEqual([...seenIds].sort(), [...expectedIds].sort())
     })
 
     test('limit=0 returns 400', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/vaults?limit=0' })
-      expect(res.statusCode).toBe(400)
+      const res = await request(app).get('/api/vaults?limit=0')
+      assert.equal(res.status, 400)
     })
 
-    test('limit=101 returns 400', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/vaults?limit=101' })
-      expect(res.statusCode).toBe(400)
+    test('limit=101 returns 400 with the bounded-limit message', async () => {
+      const res = await request(app).get('/api/vaults?limit=101')
+      assert.equal(res.status, 400)
+      assert.equal(res.body.error, 'limit must be an integer between 1 and 100')
     })
 
     test('limit=abc returns 400', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/vaults?limit=abc' })
-      expect(res.statusCode).toBe(400)
+      const res = await request(app).get('/api/vaults?limit=abc')
+      assert.equal(res.status, 400)
     })
 
-    test('tampered cursor returns 400', async () => {
-      const res = await app.inject({ method: 'GET', url: '/api/vaults?cursor=invalid!!!' })
-      expect(res.statusCode).toBe(400)
+    test('rejects tampered cursor with 400', async () => {
+      const res = await request(app).get('/api/vaults?cursor=invalid!!!')
+      assert.equal(res.status, 400)
+      assert.equal(res.body.error, 'Invalid cursor')
+    })
+
+    test('rejects malformed cursor shapes with 400', async () => {
+      const badBase64 = await request(app).get('/api/vaults?cursor=notbase64url!!')
+      assert.equal(badBase64.status, 400)
+
+      const wrongJson = Buffer.from(JSON.stringify({ nope: 'shape' }), 'utf8').toString('base64url')
+      const wrongShape = await request(app).get(`/api/vaults?cursor=${wrongJson}`)
+      assert.equal(wrongShape.status, 400)
+
+      const badDate = Buffer.from('not-a-date|vault-1', 'utf8').toString('base64url')
+      const invalidDate = await request(app).get(`/api/vaults?cursor=${badDate}`)
+      assert.equal(invalidDate.status, 400)
+    })
+
+    test('rejects malformed transaction cursor with 400', async () => {
+      const res = await request(app).get('/api/transactions?cursor=invalid!!!')
+      assert.equal(res.status, 400)
+      assert.equal(res.body.error, 'Invalid cursor')
     })
 
     test('last page has nextCursor: null', async () => {
-      await seedVaults(app, 10)
-      
-      const res = await app.inject({ method: 'GET', url: '/api/vaults?limit=20' })
-      const body = JSON.parse(res.body)
-      expect(body.data).toHaveLength(10)
-      expect(body.page.nextCursor).toBeNull()
+      await seedVaults(store, 10)
+
+      const res = await request(app).get('/api/vaults?limit=20')
+      assert.equal(res.body.data.length, 10)
+      assert.equal(res.body.page.nextCursor, null)
     })
 
     test('filters work with pagination', async () => {
-      await seedVaults(app, 30)
-      
-      const res = await app.inject({ method: 'GET', url: `/api/vaults?creator=${CREATOR}&limit=15` })
-      expect(res.statusCode).toBe(200)
-      const body = JSON.parse(res.body)
-      expect(body.data).toHaveLength(15)
-      expect(body.page.nextCursor).toBeDefined()
+      await seedVaults(store, 30)
+
+      const res = await request(app).get(`/api/vaults?creator=${CREATOR}&limit=15`)
+      assert.equal(res.status, 200)
+      assert.equal(res.body.data.length, 15)
+      assert.ok(res.body.page.nextCursor)
     })
 
     test('/transactions pagination works', async () => {
-      const vaults = await seedVaults(app, 30)
-      
-      const res = await app.inject({ method: 'GET', url: '/api/transactions?limit=10' })
-      expect(res.statusCode).toBe(200)
-      const body = JSON.parse(res.body)
-      expect(body.data.length).toBeLessThanOrEqual(10)
-      expect(body.page).toBeDefined()
-      expect(body.page.limit).toBe(10)
+      const vaults = await seedVaults(store, 30)
+      await seedActivity(store, vaults)
+
+      const res = await request(app).get('/api/transactions?limit=10')
+      assert.equal(res.status, 200)
+      assert.equal(res.body.data.length, 10)
+      assert.ok(res.body.page)
+      assert.equal(res.body.page.limit, 10)
+      assert.ok(res.body.page.nextCursor)
     })
 
     test('/transactions vaultId filter with pagination', async () => {
-      const vaults = await seedVaults(app, 5)
+      const vaults = await seedVaults(store, 5)
+      await seedActivity(store, vaults)
       const vaultId = vaults[0].id
-      
-      const res = await app.inject({ method: 'GET', url: `/api/transactions?vaultId=${vaultId}&limit=10` })
-      expect(res.statusCode).toBe(200)
-      const body = JSON.parse(res.body)
-      body.data.forEach((a) => expect(a.vaultId).toBe(vaultId))
+
+      const res = await request(app).get(`/api/transactions?vaultId=${vaultId}&limit=10`)
+      assert.equal(res.status, 200)
+      assert.ok(res.body.data.length >= 1)
+      for (const item of res.body.data) {
+        assert.equal(item.vaultId, vaultId)
+      }
     })
 
     test('vault detail still returns activity without pagination params', async () => {
-      const vaults = await seedVaults(app, 1)
-      const res = await app.inject({ method: 'GET', url: `/api/vaults/${vaults[0].id}` })
-      expect(res.statusCode).toBe(200)
-      const body = JSON.parse(res.body)
-      expect(Array.isArray(body.data.activity)).toBe(true)
+      const vaults = await seedVaults(store, 1)
+      await seedActivity(store, vaults)
+
+      const res = await request(app).get(`/api/vaults/${vaults[0].id}`)
+      assert.equal(res.status, 200)
+      assert.ok(Array.isArray(res.body.data.activity))
+      assert.equal(res.body.data.activity.length, 1)
     })
   })
 }
 
-runTests('memory', async () => new MemoryStore())
+runTests('memory', async () => {
+  const store = new MemoryStore()
+  // Drop demo seed data so each assertion counts only the vaults seeded here.
+  store.vaults = []
+  store.activity = []
+  return store
+})
 
 if (process.env.DATABASE_URL) {
-  const pg = await import('pg')
-  const pool = new pg.default.Pool({ connectionString: process.env.DATABASE_URL })
+  const pg = (await import('pg')).default
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
   runTests('postgres', async () => new PgStore(pool))
-  afterAll(async () => { await pool.end() })
+  after(async () => {
+    await pool.end().catch(() => {})
+    await closeTestPool()
+  })
+} else {
+  test('Pagination (postgres) - skipped when DATABASE_URL is unset', { skip: 'DATABASE_URL is not set' }, () => {})
 }

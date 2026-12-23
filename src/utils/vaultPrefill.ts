@@ -1,21 +1,21 @@
 /**
  * vaultPrefill.ts
  *
- * Helpers for the "Duplicate Vault" flow.
+ * Helpers for the "clone a vault" flow.
  *
- * `createVaultPrefillFromVault` converts an existing PersistedVault into a
- * location.state payload suitable for React Router's `navigate()` call.
+ * `createVaultPrefillFromVault` converts an existing PersistedVault into the
+ * prefill payload returned by `GET /api/vaults/:id/template` (amount, verifier,
+ * destinations and milestones only).
  *
- * `getCreateVaultPrefill` defensively parses that state back out on the
- * CreateVault page.  It guards against missing, null, or structurally
- * incorrect state (e.g. history cleared by the user or a hard-refresh).
+ * `getCreateVaultPrefill` defensively parses a prefill payload back out. It
+ * guards against missing, null, or structurally incorrect input.
  */
 
 import type { PersistedVault, PersistedMilestone } from '../types/vaults.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-/** Milestone fields carried across the navigation boundary. */
+/** Milestone fields carried in a vault prefill payload. */
 export interface PrefillMilestone {
   title: string;
   description: string | null;
@@ -23,7 +23,7 @@ export interface PrefillMilestone {
   amount: string;
 }
 
-/** The shape placed in router location.state under the createVaultPrefill key. */
+/** The shape of the vault prefill payload. */
 export interface CreateVaultPrefill {
   amount: string;
   verifier: string;
@@ -47,10 +47,7 @@ function optionalString(v: unknown): string | undefined {
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Build the router location.state object from an existing vault.
- *
- * Usage (inside a component):
- *   navigate('/vaults/create', { state: createVaultPrefillFromVault(vault) });
+ * Build the vault prefill object from an existing vault.
  */
 export function createVaultPrefillFromVault(
   vault: PersistedVault,
@@ -76,7 +73,7 @@ export function createVaultPrefillFromVault(
 }
 
 /**
- * Defensively parse location.state back into a CreateVaultPrefill.
+ * Defensively parse untrusted input back into a CreateVaultPrefill.
  *
  * Returns `undefined` when:
  *  - `state` is null / undefined / not a plain object.
@@ -85,9 +82,6 @@ export function createVaultPrefillFromVault(
  *
  * The `milestones` array is filtered so that non-object entries are silently
  * dropped rather than causing downstream errors.
- *
- * Usage (inside CreateVault page):
- *   const prefill = getCreateVaultPrefill(location.state);
  */
 export function getCreateVaultPrefill(
   state: unknown,

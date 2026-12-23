@@ -1,3 +1,6 @@
+export const DISPUTE_RESOLUTION_TARGETS = ['active', 'completed', 'failed'] as const
+export type DisputeResolutionTarget = (typeof DISPUTE_RESOLUTION_TARGETS)[number]
+
 export enum VaultStatus {
   DRAFT = 'draft',
   ACTIVE = 'active',

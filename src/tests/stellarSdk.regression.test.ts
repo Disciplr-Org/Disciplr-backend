@@ -253,30 +253,34 @@ describe('Stellar SDK v14 regression suite', () => {
   })
 
   describe('rpc.Server API shape', () => {
+    const OFFLINE_RPC_URL = 'http://127.0.0.1:1'
+    const OFFLINE_RPC_OPTS = { allowHttp: true }
+
     it('rpc.Server constructor accepts a URL without making network calls', () => {
       const server = new (rpc as any).Server('https://example.com')
       expect(server).toBeDefined()
     })
 
     it('rpc.Server exposes network methods required by soroban.ts', () => {
-      const server = new (rpc as any).Server('https://example.com')
+      const server = new (rpc as any).Server(OFFLINE_RPC_URL, OFFLINE_RPC_OPTS)
       
       expect(typeof server.getAccount).toBe('function')
       expect(typeof server.prepareTransaction).toBe('function')
       expect(typeof server.sendTransaction).toBe('function')
     })
 
-    it('rpc.Server.getAccount returns a Promise', () => {
-      const server = new (rpc as any).Server('https://example.com')
+    it('rpc.Server.getAccount returns a Promise', async () => {
+      const server = new (rpc as any).Server(OFFLINE_RPC_URL, OFFLINE_RPC_OPTS)
       const result = server.getAccount(VALID_STELLAR_PUBLIC_KEY)
       
       expect(result).toBeDefined()
       expect(typeof result.then).toBe('function')
       expect(typeof result.catch).toBe('function')
+      await result.catch(() => {})
     })
 
-    it('rpc.Server.prepareTransaction returns a Promise', () => {
-      const server = new (rpc as any).Server('https://example.com')
+    it('rpc.Server.prepareTransaction returns a Promise', async () => {
+      const server = new (rpc as any).Server(OFFLINE_RPC_URL, OFFLINE_RPC_OPTS)
       const account = new (Account as any)(VALID_STELLAR_PUBLIC_KEY, '1')
       const contract = new (Contract as any)(VALID_CONTRACT_ID)
       const scVal = (nativeToScVal as any)('test', { type: 'string' })
@@ -293,10 +297,11 @@ describe('Stellar SDK v14 regression suite', () => {
       const result = server.prepareTransaction(tx)
       expect(result).toBeDefined()
       expect(typeof result.then).toBe('function')
+      await result.catch(() => {})
     })
 
-    it('rpc.Server.sendTransaction returns a Promise', () => {
-      const server = new (rpc as any).Server('https://example.com')
+    it('rpc.Server.sendTransaction returns a Promise', async () => {
+      const server = new (rpc as any).Server(OFFLINE_RPC_URL, OFFLINE_RPC_OPTS)
       const account = new (Account as any)(VALID_STELLAR_PUBLIC_KEY, '1')
       const tx = new (TransactionBuilder as any)(account, {
         fee: (BASE_FEE as any) * 2,
@@ -308,14 +313,16 @@ describe('Stellar SDK v14 regression suite', () => {
       const result = server.sendTransaction(tx)
       expect(result).toBeDefined()
       expect(typeof result.then).toBe('function')
+      await result.catch(() => {})
     })
 
-    it('rpc.Server.getTransaction returns a Promise', () => {
-      const server = new (rpc as any).Server('https://example.com')
+    it('rpc.Server.getTransaction returns a Promise', async () => {
+      const server = new (rpc as any).Server(OFFLINE_RPC_URL, OFFLINE_RPC_OPTS)
       const result = server.getTransaction('test-hash')
       
       expect(result).toBeDefined()
       expect(typeof result.then).toBe('function')
+      await result.catch(() => {})
     })
   })
 
@@ -359,14 +366,15 @@ describe('Stellar SDK v14 regression suite', () => {
   })
 
   describe('Integration: full submit flow shape', () => {
-    it('models the complete submission flow from soroban.ts', () => {
+    it('models the complete submission flow from soroban.ts', async () => {
       // Simulate: const server = new SorobanRpc.Server(config.rpcUrl)
-      const server = new (rpc as any).Server('https://example.com')
+      const server = new (rpc as any).Server('http://127.0.0.1:1', { allowHttp: true })
       expect(server).toBeDefined()
 
       // Simulate: const account = await server.getAccount(sourceAccount)
       const getAccountResult = server.getAccount(VALID_STELLAR_PUBLIC_KEY)
       expect(typeof getAccountResult.then).toBe('function')
+      await getAccountResult.catch(() => {})
 
       // Simulate: const contract = new Contract(contractId)
       const contract = new (Contract as any)(VALID_CONTRACT_ID)
@@ -399,6 +407,7 @@ describe('Stellar SDK v14 regression suite', () => {
       // Simulate: await server.prepareTransaction(prepared)
       const prepareResult = server.prepareTransaction(tx)
       expect(typeof prepareResult.then).toBe('function')
+      await prepareResult.catch(() => {})
     })
   })
 
