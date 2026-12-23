@@ -36,7 +36,6 @@ module.exports = {
     "/node_modules/",
     // bun:test / mock.module()
     "<rootDir>/api/__tests__/evidence.test.mjs",
-    "<rootDir>/api/__tests__/pagination.test.mjs",
     "<rootDir>/src/tests/privacy-logger.allowlist.test.ts",
     "<rootDir>/tests/multiVerifier.test.ts",
     // node:test
@@ -50,6 +49,7 @@ module.exports = {
     "<rootDir>/apilib/__tests__/openapi.spec.test.mjs",
     "<rootDir>/api/__tests__/health.test.mjs",
     "<rootDir>/api/__tests__/lifecycle.snapshot.test.mjs",
+    "<rootDir>/api/__tests__/pagination.test.mjs",
     "<rootDir>/api/__tests__/stats.test.mjs",
     "<rootDir>/api/__tests__/transactions.test.mjs",
     "<rootDir>/api/__tests__/validate.deadline.test.mjs",
