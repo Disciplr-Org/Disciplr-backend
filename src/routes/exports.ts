@@ -226,6 +226,94 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
     }
   })
 
+  const toPublicDlqEntry = (entry: Awaited<ReturnType<typeof getDlqEntry>>) => {
+    if (!entry) return entry
+    const { sanitisedContext } = entry
+    return {
+      jobId: entry.jobId,
+      jobType: entry.jobType,
+      failureReason: entry.failureReason,
+      errorMessage: entry.errorMessage,
+      attemptCount: entry.attemptCount,
+      failedAt: entry.failedAt,
+      userToken: typeof sanitisedContext?.requesterUserToken === 'string' ? sanitisedContext.requesterUserToken : undefined,
+      targetUserToken: typeof sanitisedContext?.targetUserToken === 'string' ? sanitisedContext.targetUserToken : undefined,
+      scope: typeof sanitisedContext?.scope === 'string' ? sanitisedContext.scope : undefined,
+      format: typeof sanitisedContext?.format === 'string' ? sanitisedContext.format : undefined,
+    }
+  }
+
+  router.get('/admin/dlq', authenticate, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 100
+    const [entries, depth] = await Promise.all([getDlqEntries(), getDlqDepth()])
+    res.json({
+      depth,
+      entries: entries.slice(0, limit).map((entry) => toPublicDlqEntry(entry)),
+    })
+  })
+
+  router.get('/admin/dlq/:jobId', authenticate, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const parseResult = JobIdSchema.safeParse(req.params.jobId)
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'Invalid jobId parameter' })
+      return
+    }
+    const entry = await getDlqEntry(parseResult.data)
+    if (!entry) {
+      res.status(404).json({ error: 'DLQ entry not found' })
+      return
+    }
+    res.json({ entry: toPublicDlqEntry(entry) })
+  })
+
+  router.post('/admin/dlq/:jobId/requeue', authenticate, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const parseResult = JobIdSchema.safeParse(req.params.jobId)
+    if (!parseResult.success) {
+      res.status(400).json({ error: 'Invalid jobId parameter' })
+      return
+    }
+
+    const jobId = parseResult.data
+    const [entry, job] = await Promise.all([getDlqEntry(jobId), getJob(jobId)])
+    if (!entry || !job) {
+      res.status(404).json({ error: 'DLQ entry not found' })
+      return
+    }
+
+    if (job.status === 'pending' || job.status === 'running' || job.status === 'done') {
+      res.status(409).json({ error: `Export job is already ${job.status}` })
+      return
+    }
+
+    const requeued = await requeueDlqEntry(jobId)
+    if (!requeued) {
+      res.status(404).json({ error: 'DLQ entry not found' })
+      return
+    }
+
+    jobSystem.enqueue('export.generate', { exportJobId: jobId }, { maxAttempts: Math.max(1, job.maxAttempts) })
+
+    try {
+      await createAuditLog({
+        actor_user_id: req.user!.userId,
+        organization_id: resolveOrgId(req) !== req.user!.userId ? resolveOrgId(req) : undefined,
+        action: 'export.dlq.requeue',
+        target_type: 'export_job',
+        target_id: jobId,
+        metadata: {
+          jobId,
+          jobType: entry.jobType,
+          failureReason: entry.failureReason,
+        },
+      })
+    } catch (err) {
+      console.warn('Failed to record audit log for export DLQ requeue:', err)
+    }
+
+    res.status(202).json({ jobId, status: 'pending' })
+  })
+
   router.get('/status/:jobId', authenticate, async (req: AuthenticatedRequest, res: Response) => {
     const parseResult = JobIdSchema.safeParse(req.params.jobId)
     if (!parseResult.success) {
@@ -395,5 +483,3 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
 
   return router
 }
-
-
