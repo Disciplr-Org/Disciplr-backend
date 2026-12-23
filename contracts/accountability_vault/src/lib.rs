@@ -1178,6 +1178,32 @@ impl AccountabilityVault {
         Self::load(&env, &vault_id)
     }
 
+    /// Returns the indices of milestones that have not yet been verified, in ascending order.
+    ///
+    /// Used by the keeper job (`src/jobs/handlers.ts`) to determine slash targets without
+    /// loading and filtering the full vault client-side. Returns an empty `Vec` when all
+    /// milestones are verified. Returns `Error::NotInitialized` for unknown vault IDs.
+    ///
+    /// This function is read-only: it does not write to storage. The TTL bump performed
+    /// by `Self::load` is the only storage access.
+    pub fn get_unverified_milestone_indices(
+        env: Env,
+        vault_id: String,
+    ) -> Result<Vec<u32>, Error> {
+        let vault = Self::load(&env, &vault_id)?;
+        let mut indices = Vec::new(&env);
+        for i in 0..vault.milestones.len() {
+            let m = vault
+                .milestones
+                .get(i)
+                .ok_or(Error::MilestoneIndexOutOfRange)?;
+            if !m.verified {
+                indices.push_back(i);
+            }
+        }
+        Ok(indices)
+    }
+
     /// Disputes a previously verified milestone within the vault's configured `dispute_window`.
     ///
     /// Allows the vault creator to dispute a verified milestone on an `Active`,
