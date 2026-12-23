@@ -4,12 +4,14 @@ import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { formatValidationError } from '../lib/validation.js'
-import { webhookCreateSchema, webhookRotateSchema } from '../types/webhook.js'
+import { createAuditLog } from '../lib/audit-logs.js'
+import { webhookCreateSchema, webhookRotateSchema, webhookUpdateSchema } from '../types/webhook.js'
 import {
   addSubscriber,
   listSubscribers,
   removeSubscriberForOrg,
   rotateSubscriberSecret,
+  updateSubscriber,
   isUrlAllowedForOrg,
 } from '../services/webhooks.js'
 
@@ -123,6 +125,86 @@ webhookRouter.get(
 
       return res.json({ subscription: serializeSubscription(subscription) })
     } catch (error) {
+      return next(error)
+    }
+  },
+)
+
+webhookRouter.patch(
+  '/:id',
+  requireOrgAccess('owner', 'admin', 'member'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!validateWebhookIdParam(req.params.id, next)) return
+
+      const parseResult = webhookUpdateSchema.safeParse(req.body)
+      if (!parseResult.success) {
+        return next(AppError.validation('Invalid request payload', formatValidationError(parseResult.error)))
+      }
+
+      const orgId = req.query.orgId as string | undefined
+      if (!orgId) {
+        return next(AppError.badRequest('orgId is required'))
+      }
+
+      const patch = parseResult.data
+      if (patch.url !== undefined) {
+        const egress = await isUrlAllowedForOrg(orgId, patch.url)
+        if (!egress.allowed) {
+          return next(AppError.validation(egress.reason ?? 'Webhook URL not permitted', { field: 'url' }))
+        }
+      }
+
+      let existing: { url: string; events: string[]; active: boolean } | undefined
+      try {
+        const subscriptions = await listSubscribers(orgId)
+        if (Array.isArray(subscriptions)) {
+          existing = subscriptions.find((item) => item.id === req.params.id)
+        }
+      } catch {
+        existing = undefined
+      }
+
+      const updated = await updateSubscriber(orgId, req.params.id, patch)
+      if (!updated) {
+        return next(AppError.notFound('Webhook subscription not found'))
+      }
+
+      const changedFields: string[] = []
+      if (patch.url !== undefined && (!existing || existing.url !== patch.url)) {
+        changedFields.push('url')
+      }
+      if (
+        patch.events !== undefined &&
+        (!existing || JSON.stringify(existing.events) !== JSON.stringify(patch.events))
+      ) {
+        changedFields.push('events')
+      }
+      if (patch.active !== undefined && (!existing || existing.active !== patch.active)) {
+        changedFields.push('active')
+      }
+
+      try {
+        await createAuditLog({
+          actor_user_id: req.user?.userId ?? 'system',
+          organization_id: orgId,
+          action: 'webhook.subscription.updated',
+          target_type: 'webhook_subscriber',
+          target_id: req.params.id,
+          metadata: {
+            organizationId: orgId,
+            changedFields,
+          },
+        })
+      } catch (err) {
+        console.error('Failed to write audit log:', err)
+      }
+
+      return res.json({ subscription: serializeSubscription(updated) })
+    } catch (error) {
+      if (error instanceof Error && /webhook url not (permitted|on egress allowlist)/i.test(error.message)) {
+        return next(AppError.validation(error.message, { field: 'url' }))
+      }
       return next(error)
     }
   },

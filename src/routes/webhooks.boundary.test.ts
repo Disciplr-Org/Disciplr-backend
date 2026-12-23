@@ -40,13 +40,19 @@ const mockAddSubscriber = jest.fn<any>()
 const mockListSubscribers = jest.fn<any>()
 const mockRemoveSubscriberForOrg = jest.fn<any>()
 const mockRotateSubscriberSecret = jest.fn<any>()
+const mockUpdateSubscriber = jest.fn<any>()
 const mockIsUrlAllowed = jest.fn<any>()
+
+jest.unstable_mockModule('../lib/audit-logs.js', () => ({
+  createAuditLog: jest.fn().mockResolvedValue({ id: 'audit-log-id' }),
+}))
 
 jest.unstable_mockModule('../services/webhooks.js', () => ({
   addSubscriber: mockAddSubscriber,
   listSubscribers: mockListSubscribers,
   removeSubscriberForOrg: mockRemoveSubscriberForOrg,
   rotateSubscriberSecret: mockRotateSubscriberSecret,
+  updateSubscriber: mockUpdateSubscriber,
   isUrlAllowed: mockIsUrlAllowed,
   isUrlAllowedForOrg: jest.fn().mockResolvedValue({ allowed: true }),
   // Imported by the real types/webhook.ts schema for event-type validation.

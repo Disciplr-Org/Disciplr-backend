@@ -602,6 +602,46 @@ export const upsertSubscriber = async (
   return repo.upsert({ organizationId, url, secret, events })
 }
 
+export interface UpdateSubscriberPatch {
+  url?: string
+  events?: string[]
+  active?: boolean
+}
+
+export const updateSubscriber = async (
+  organizationId: string,
+  id: string,
+  patch: UpdateSubscriberPatch,
+): Promise<WebhookSubscriber | null> => {
+  if (patch.url !== undefined) {
+    const check = await isUrlAllowedForOrg(organizationId, patch.url)
+    if (!check.allowed) {
+      throw new Error(check.reason ?? `Webhook URL not permitted: ${patch.url}`)
+    }
+  }
+
+  if (patch.events !== undefined) {
+    const unknownEvent = patch.events.find((e) => !KNOWN_EVENT_TYPES.has(e))
+    if (unknownEvent) {
+      throw new Error(
+        `Unknown event type: "${unknownEvent}". ` +
+        `Known types: ${[...KNOWN_EVENT_TYPES].join(', ')}`,
+      )
+    }
+  }
+
+  const updated = await repo.update(id, organizationId, patch)
+  if (!updated) return null
+
+  if (patch.url !== undefined) {
+    breakerCache.delete(id)
+    inFlightProbes.delete(id)
+    await repo.removeBreakerState(id).catch(() => {})
+  }
+
+  return updated
+}
+
 /**
  * Rotates the signing secret for a subscriber.
  *

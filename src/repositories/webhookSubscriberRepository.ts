@@ -251,6 +251,27 @@ export class WebhookSubscriberRepository {
     return toSubscriber(rows[0])
   }
 
+  async update(
+    id: string,
+    organizationId: string,
+    patch: { url?: string; events?: string[]; active?: boolean },
+  ): Promise<WebhookSubscriber | null> {
+    const changes: Record<string, unknown> = {
+      updated_at: this.db.fn.now(),
+    }
+    if (patch.url !== undefined) changes.url = patch.url
+    if (patch.events !== undefined) changes.events = JSON.stringify(patch.events)
+    if (patch.active !== undefined) changes.active = patch.active
+
+    const rows = await this.db<SubscriberRow>('webhook_subscribers')
+      .where({ id, organization_id: organizationId })
+      .update(changes)
+      .returning('*')
+
+    if (rows.length === 0) return null
+    return toSubscriber(rows[0])
+  }
+
   /**
    * Rotates the signing secret for a subscriber.
    *
