@@ -351,7 +351,7 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     }
 
     // Use the transactional cancelVaultById that enforces state machine
-    const cancelResult = await cancelVaultById(vaultId)
+    const cancelResult = await cancelVaultById(vaultId, actorUserId ?? undefined)
 
     if ('error' in cancelResult) {
       if (cancelResult.error === 'not_found') {
@@ -380,23 +380,9 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     }
 
     // Success: vault was cancelled
-    const { vault, previousStatus } = cancelResult as { vault: any; previousStatus: string }
+    const { vault } = cancelResult as { vault: any; previousStatus: string }
 
-    await createAuditLog({
-      actor_user_id: actorUserId,
-      action: 'vault.cancelled',
-      target_type: 'vault',
-      target_id: vaultId,
-      metadata: { previousStatus, actor: actorUserId },
-    })
-
-    // TODO: Insert vault_outbox row for webhook delivery
-    // await db('vault_outbox').insert({
-    //   vault_id: vaultId,
-    //   event_type: 'vault.cancelled',
-    //   payload: JSON.stringify({ vault, previousStatus }),
-    //   created_at: new Date(),
-    // })
+    // The cancellation event and audit entry were committed atomically by cancelVaultById.
 
     updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(200).json({
