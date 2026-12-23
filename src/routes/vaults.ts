@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/rbac.js'
 import { requireScopes } from '../middleware/apiKeyAuth.js'
 import { ApiScope } from '../types/auth.js'
 import { UserRole } from '../types/user.js'
+import { VaultStatus } from '../types/vault.js'
 import { VaultService } from '../services/vault.service.js'
 import { disputeVault, resolveDispute } from '../services/vaultTransitions.js'
 import { applyFilters, applySort, paginateArray } from '../utils/pagination.js'
@@ -18,7 +19,7 @@ import {
 import { buildVaultCreationPayload } from '../services/soroban.js'
 import { createVaultWithMilestones, getVaultById, listVaults, cancelVaultById, updateVaultById, getVaultETag } from '../services/vaultStore.js'
 import { createVaultIdempotently, VaultCreationIdempotencyConflictError, VaultCreationInProgressError, VaultCreationOwnerError } from '../services/vaultCreationIdempotency.js'
-import { createVaultSchema, flattenZodErrors, isValidStellarAddress, isMemoRequired, assertValidVaultCreateResponse } from '../services/vaultValidation.js'
+import { createVaultSchema, vaultPatchSchema, rejectedVaultPatchFields, flattenZodErrors, isValidStellarAddress, isMemoRequired, assertValidVaultCreateResponse } from '../services/vaultValidation.js'
 import { StrKey } from '@stellar/stellar-sdk'
 import { AppError } from '../middleware/errorHandler.js'
 import { queryParser } from '../middleware/queryParser.js'
@@ -297,6 +298,16 @@ vaultsRouter.get('/:id', authenticate, requireScopes(ApiScope.ReadVaults), requi
 })
 
 // PATCH /api/vaults/:id — optimistic-lock update; requires X-Vault-Revision header
+//
+// Authorization: only the vault creator (the verified principal returned by
+// `resolveActorUserId`) or an admin may patch a vault. Everyone else gets the
+// same 404 as `requireVaultReadAccess`, so vault existence does not leak.
+//
+// Field allow-list: `vaultPatchSchema` is strict and omits `status` and
+// `creator`, and the remaining fields are editable only while the vault is a
+// draft. Payout destinations, amount, and verifier can therefore never be
+// re-pointed after the vault is active, and status changes must go through the
+// cancel and dispute routes.
 vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Request, res: Response) => {
   const revision = req.header('x-vault-revision') ?? ''
   if (!revision) {
@@ -304,8 +315,69 @@ vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Reques
     return
   }
 
+  const vaultId = req.params.id
+  const actorUserId = resolveActorUserId(req)
+  const actorRole = req.user?.role
+  const isAdmin = typeof actorRole === 'string' && actorRole.toUpperCase() === UserRole.ADMIN
+
   try {
-    const updated = await updateVaultById(req.params.id, revision, req.body)
+    const existingVault = await getVaultById(vaultId)
+    if (!existingVault || (actorUserId !== existingVault.creator && !isAdmin)) {
+      res.status(404).json({ error: 'Vault not found' })
+      return
+    }
+
+    const parseResult = vaultPatchSchema.safeParse(req.body ?? {})
+    if (!parseResult.success) {
+      const rejectedFields = rejectedVaultPatchFields(parseResult.error)
+      if (rejectedFields.length > 0) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Fields are not editable through this endpoint: ${rejectedFields.join(', ')}`,
+            rejectedFields,
+          },
+          details: flattenZodErrors(parseResult.error),
+        })
+        return
+      }
+      res.status(400).json({ details: flattenZodErrors(parseResult.error) })
+      return
+    }
+
+    const fields = Object.entries(parseResult.data)
+      .filter(([, value]) => value !== undefined)
+      .map(([field]) => field)
+
+    if (fields.length === 0) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'No editable vault fields provided' },
+      })
+      return
+    }
+
+    // Payout and configuration fields are draft-only: once a vault is staked
+    // and active, the destination addresses and verifier are fixed on-chain.
+    if (existingVault.status !== VaultStatus.DRAFT) {
+      res.status(409).json({
+        error: {
+          code: 'VAULT_NOT_EDITABLE',
+          message: `Vault fields can only be changed while status is 'draft' (current status: '${existingVault.status}')`,
+        },
+      })
+      return
+    }
+
+    const updated = await updateVaultById(vaultId, revision, parseResult.data)
+
+    await createAuditLog({
+      actor_user_id: actorUserId ?? 'unknown',
+      action: 'vault.updated',
+      target_type: 'vault',
+      target_id: vaultId,
+      metadata: { fields },
+    })
+
     res.json(updated)
   } catch (err: any) {
     if (err?.status === 409) {
@@ -316,6 +388,7 @@ vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Reques
       res.status(400).json({ error: err.message })
       return
     }
+    console.error(`Failed to update vault ${vaultId}:`, err)
     res.status(500).json({ error: 'Failed to update vault' })
   }
 })
