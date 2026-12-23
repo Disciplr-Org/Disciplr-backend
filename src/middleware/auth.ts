@@ -26,13 +26,8 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  *
  * Bearer-token exemption: requests carrying `Authorization: Bearer <token>`
  * are only exempted from CSRF checks when the token is a *verifiable* JWT
- * (passes `verifyAccessToken` or `jwt.verify`). Unverifiable tokens —
- * including the unsigned `user:<id>` strings accepted by `requireUserAuth` —
- * fall through to normal origin/referer validation. This prevents a CSRF
- * bypass on any router still using the legacy `requireUserAuth` flow.
- *
- * @see requireUserAuth — legacy mock auth that accepts unverified Bearer tokens
- * @deprecated requireUserAuth is deprecated; migrate routers to `authenticate`
+ * (passes `verifyAccessToken` or `jwt.verify`). Unverifiable tokens fall
+ * through to normal origin/referer validation so they cannot bypass CSRF.
  */
 export function csrfProtection(
   req: Request,
@@ -48,8 +43,8 @@ export function csrfProtection(
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.slice(7).trim();
     // Only treat bearer tokens as CSRF-safe when they are verifiable JWTs.
-    // This avoids trusting unsigned or mock "user:<id>" bearer tokens used by
-    // legacy/dev routers (see requireUserAuth) which are not resistant to CSRF.
+    // This avoids trusting unsigned bearer tokens, which are not resistant
+    // to CSRF.
     try {
       try {
         verifyAccessToken(token)
@@ -327,34 +322,3 @@ export function verifyDownloadToken(
     return null;
   }
 }
-/**
- * @deprecated Use standard `authenticate` instead. Legacy mock auth for early dev. Tracking removal in #454
- */
-export const requireUserAuth = (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): void => {
-  const headerUserId = req.header("x-user-id")?.trim();
-  let bearerUserId = null;
-  const authHeader = req.header("authorization");
-  if (authHeader) {
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-    if (match) {
-      const token = match[1].trim();
-      bearerUserId = token.startsWith("user:") ? token.slice(5) : token;
-    }
-  }
-  const userId = headerUserId || bearerUserId;
-
-  if (!userId) {
-    res.status(401).json({
-      error:
-        "Authentication required. Provide x-user-id header or Authorization: Bearer user:<user-id>.",
-    });
-    return;
-  }
-
-  req.authUser = { userId };
-  next();
-};
