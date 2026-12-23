@@ -2,12 +2,12 @@
 
 ## Overview
 
-A comprehensive regression test suite has been implemented in [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts) to validate Stellar SDK v14 compatibility across patch/minor version upgrades. The suite pins all SDK exports required by the backend to surface breaking changes early.
+A regression test suite design is documented here to validate Stellar SDK v14 compatibility across patch/minor version upgrades (note: no standalone Stellar SDK regression test file currently exists in `src/tests/`; Soroban helper tests live in [apilib/__tests__/soroban.test.mjs](../apilib/__tests__/soroban.test.mjs)).
 
 ## Implementation Details
 
 ### Test File
-- **Location:** [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts)
+- **Location:** No standalone Stellar SDK regression test file currently exists in `src/tests/` (see [apilib/__tests__/soroban.test.mjs](../apilib/__tests__/soroban.test.mjs) for current Soroban coverage)
 - **Coverage:** 34 assertions across 8 test suites
 - **Status:** ✅ All tests passing
 
@@ -91,7 +91,7 @@ The test is automatically picked up by Jest through the existing pattern in [jes
 testMatch: ["**/tests/**/*.test.ts", "**/src/**/*.test.ts"]
 ```
 
-The pattern `**/src/**/*.test.ts` includes `src/tests/stellarSdk.regression.test.ts`.
+The pattern `**/src/**/*.test.ts` automatically discovers any regression test added under `src/tests/`.
 
 ### Execution
 
@@ -209,7 +209,7 @@ The suite covers 100% of critical SDK surface area:
 ## Files Modified/Created
 
 ### Created
-1. [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts) — Regression test suite
+1. [apilib/__tests__/soroban.test.mjs](../apilib/__tests__/soroban.test.mjs) — Current Soroban helper tests (no standalone Stellar SDK regression test file currently exists in `src/tests/`)
 2. [docs/STELLAR_SDK_UPGRADE_PROCESS.md](./STELLAR_SDK_UPGRADE_PROCESS.md) — Upgrade guide
 
 ### Modified
@@ -283,7 +283,7 @@ npm test -- src/tests/stellarSdk.regression.test.ts --watch
 - [src/services/eventParser.ts](../src/services/eventParser.ts) — Uses: xdr, scValToNative, xdr.ScVal.fromXDR
 
 ### Related Tests
-- [src/tests/soroban.test.ts](../src/tests/soroban.test.ts) — Unit tests for Soroban service
+- [apilib/__tests__/soroban.test.mjs](../apilib/__tests__/soroban.test.mjs) — Unit tests for Soroban helpers
 - [tests/security.integration.test.ts](../tests/security.integration.test.ts) — Integration test examples
 
 ## Conclusion
