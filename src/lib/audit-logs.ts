@@ -262,10 +262,11 @@ export const createAuditLog = async (
   }
 
   if (trx) {
-    if ('query' in trx && typeof trx.query === 'function') {
-      return writeAuditLogWithPgClient(trx)
+    const pgClient = trx as PoolClient
+    if (typeof pgClient.query === 'function') {
+      return writeAuditLogWithPgClient(pgClient)
     }
-    return writeAuditLog(trx)
+    return writeAuditLog(trx as Knex.Transaction)
   }
 
   return await db.transaction(writeAuditLog)
