@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { BackgroundJobSystem } from '../jobs/system.js'
 import { authenticate, requireAdmin, verifyDownloadToken, type AuthenticatedRequest } from '../middleware/auth.js'
@@ -9,6 +9,7 @@ import {
   getJob,
   isExportIdempotencyConflictError,
   type ExportFormat,
+  type ExportJob,
   type ExportScope,
   ALLOWED_COLUMNS,
 } from '../services/exportQueue.js'
@@ -71,6 +72,13 @@ const negotiateFormat = (req: AuthenticatedRequest, queryFormat?: string): Expor
 
   return 'json'
 }
+
+const exportMimeType = (format: ExportFormat): string =>
+  format === 'csv'
+    ? 'text/csv; charset=utf-8'
+    : format === 'json'
+    ? 'application/json; charset=utf-8'
+    : 'application/x-ndjson'
 
 const JobIdSchema = z.string().min(1).max(255)
 const TokenSchema = z.string().min(1).max(2048)
@@ -136,6 +144,54 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
     statusUrl: `/api/exports/status/${jobId}`,
     pollIntervalMs: 1000,
   })
+
+  const recordExportDownloadAudit = async (
+    actorUserId: string,
+    organizationId: string | undefined,
+    job: ExportJob,
+  ): Promise<void> => {
+    try {
+      await createAuditLog({
+        actor_user_id: actorUserId,
+        organization_id: organizationId,
+        action: 'export.download',
+        target_type: 'export_job',
+        target_id: job.id,
+        metadata: {
+          jobId: job.id,
+          format: job.format,
+          scope: job.scope,
+          storage: job.s3Key ? 's3' : 'local',
+        },
+      })
+    } catch (err) {
+      console.warn('Failed to record audit log for export download:', err)
+    }
+  }
+
+  const sendExport = async (res: Response, job: ExportJob, req: Request): Promise<void> => {
+    const s3Config = resolveS3Config()
+    if (s3Config && job.s3Key) {
+      const shortTtlSeconds = Number.parseInt(process.env.EXPORT_SIGNED_URL_SHORT_TTL_S ?? '60', 10)
+      const signedUrl = await getExportSignedUrl(s3Config, job.s3Key, shortTtlSeconds)
+      if (req.headers?.accept?.includes('application/json') || req.query?.redirect === 'false') {
+        res.json({ downloadUrl: signedUrl, expiresInSeconds: shortTtlSeconds })
+        return
+      }
+      res.redirect(302, signedUrl)
+      return
+    }
+
+    if (!job.result) {
+      res.status(404).json({ error: 'Export result data unavailable' })
+      return
+    }
+
+    res.setHeader('Content-Type', exportMimeType(job.format))
+    res.setHeader('Content-Disposition', `attachment; filename="${job.filename ?? 'export'}"`)
+    res.setHeader('Content-Length', job.result.length)
+    res.send(job.result)
+  }
 
   router.post('/me', authenticate, requireScopes(ApiScope.ReadAnalytics, ApiScope.ReadVaults), async (req: AuthenticatedRequest, res: Response) => {
     const options = parseOptions(req)
@@ -278,20 +334,16 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
     }
 
     const job = await getJob(verified.jobId)
-    if (!job || job.userId !== verified.userId || job.status !== 'done' || !job.result) {
+    if (!job || job.userId !== verified.userId || job.status !== 'done') {
       res.status(404).json({ error: 'Export not ready or not found' })
       return
     }
 
-    const mimeType = job.format === 'csv'
-      ? 'text/csv; charset=utf-8'
-      : job.format === 'ndjson'
-      ? 'application/x-ndjson; charset=utf-8'
-      : 'application/json; charset=utf-8'
-
-    res.setHeader('Content-Type', mimeType)
-    res.setHeader('Content-Disposition', `attachment; filename="${job.filename}"`)
-    res.setHeader('Content-Length', job.result.length)
+    await recordExportDownloadAudit(
+      verified.userId,
+      job.orgId && job.orgId !== verified.userId ? job.orgId : undefined,
+      job,
+    )
 
     console.info(
       JSON.stringify({
@@ -299,13 +351,12 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
         event: 'exports.download_served',
         jobId: job.id,
         format: job.format,
-        bytes: job.result.length,
-        filename: job.filename,
+        storage: job.s3Key ? 's3' : 'local',
         timestamp: new Date().toISOString(),
       }),
     )
 
-    res.send(job.result)
+    await sendExport(res, job, req)
   })
 
   router.get('/:id/download', authenticate, async (req: AuthenticatedRequest, res: Response) => {
@@ -331,23 +382,11 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
       return
     }
 
-    try {
-      await createAuditLog({
-        actor_user_id: req.user!.userId,
-        organization_id: callerOrgId !== req.user!.userId ? callerOrgId : undefined,
-        action: 'export.download',
-        target_type: 'export_job',
-        target_id: job.id,
-        metadata: {
-          jobId: job.id,
-          format: job.format,
-          scope: job.scope,
-          storage: job.s3Key ? 's3' : 'local',
-        },
-      })
-    } catch (err) {
-      console.warn('Failed to record audit log for export download:', err)
-    }
+    await recordExportDownloadAudit(
+      req.user!.userId,
+      callerOrgId !== req.user!.userId ? callerOrgId : undefined,
+      job,
+    )
 
     console.info(
       JSON.stringify({
@@ -360,33 +399,7 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
       }),
     )
 
-    const s3Config = resolveS3Config()
-    if (s3Config && job.s3Key) {
-      const shortTtlSeconds = Number.parseInt(process.env.EXPORT_SIGNED_URL_SHORT_TTL_S ?? '60', 10)
-      const signedUrl = await getExportSignedUrl(s3Config, job.s3Key, shortTtlSeconds)
-      if (req.headers.accept?.includes('application/json') || req.query.redirect === 'false') {
-        res.json({ downloadUrl: signedUrl, expiresInSeconds: shortTtlSeconds })
-        return
-      }
-      res.redirect(302, signedUrl)
-      return
-    }
-
-    if (!job.result) {
-      res.status(404).json({ error: 'Export result data unavailable' })
-      return
-    }
-
-    const mimeType = job.format === 'csv'
-      ? 'text/csv; charset=utf-8'
-      : job.format === 'json'
-      ? 'application/json; charset=utf-8'
-      : 'application/x-ndjson'
-
-    res.setHeader('Content-Type', mimeType)
-    res.setHeader('Content-Disposition', `attachment; filename="${job.filename ?? 'export'}"`)
-    res.setHeader('Content-Length', job.result.length)
-    res.send(job.result)
+    await sendExport(res, job, req)
   })
 
   return router
