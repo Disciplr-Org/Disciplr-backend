@@ -7,7 +7,11 @@ import { ApiScope } from '../types/auth.js'
 import {
   enqueueExportJob,
   getJob,
+  getDlqDepth,
+  getDlqEntries,
+  getDlqEntry,
   isExportIdempotencyConflictError,
+  requeueDlqEntry,
   type ExportFormat,
   type ExportScope,
   ALLOWED_COLUMNS,
@@ -391,3 +395,5 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
 
   return router
 }
+
+
