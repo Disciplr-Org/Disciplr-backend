@@ -70,6 +70,8 @@ jest.unstable_mockModule('../../src/services/session.js', () => ({
 
 jest.unstable_mockModule('../../src/services/retention.js', () => ({
   purgeSoftDeletedVaults: jest.fn().mockResolvedValue({ deletedVaults: 0, deletedMilestones: 0 }),
+  purgeProcessedOutbox: jest.fn().mockResolvedValue(0),
+  purgeDeliveryAttempts: jest.fn().mockResolvedValue(0),
 }))
 
 jest.unstable_mockModule('../../src/services/outboxRelay.js', () => ({

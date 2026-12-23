@@ -18,6 +18,7 @@ import { milestonesRouter } from './routes/milestones.js'
 import { orgVaultsRouter } from './routes/orgVaults.js'
 import { orgAnalyticsRouter } from './routes/orgAnalytics.js'
 import { orgMembersRouter } from './routes/orgMembers.js'
+import { organizationsRouter } from './routes/organizations.js'
 import { adminRouter } from './routes/admin.js'
 import { adminVerifiersRouter } from './routes/adminVerifiers.js'
 import { adminVaultReplayRouter, adminWebhooksRouter } from './routes/adminWebhooks.js'
@@ -72,6 +73,7 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/transactions', '/api/v1/transactions', transactionsRouter)
   mountVersionedRoute(app, '/api/analytics', '/api/v1/analytics', analyticsRouter)
   mountVersionedRoute(app, '/api/privacy', '/api/v1/privacy', privacyRouter)
+  mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', organizationsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgVaultsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgAnalyticsRouter)
   mountVersionedRoute(app, '/api/orgs', '/api/v1/orgs', orgAnalyticsRouter)
