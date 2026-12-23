@@ -431,7 +431,7 @@ All CSRF failures return:
 No additional details are included to avoid information leakage.
 
 ## Middleware Consolidation
-`auth.middleware.ts` and `userAuth.ts` have been consolidated into `src/middleware/auth.ts`. Please import `authenticate` and `authorize` strictly from `src/middleware/auth.ts`. `requireUserAuth` is deprecated and will be removed in #454.
+`auth.middleware.ts` and `userAuth.ts` have been consolidated into `auth.ts`. Please import `authenticate` and `authorize` strictly from `src/middleware/auth.js`. The legacy `requireUserAuth` mock middleware has been removed; use `authenticate` for all routes.
 
 ## Abuse Detection and Anomaly Categories
 
