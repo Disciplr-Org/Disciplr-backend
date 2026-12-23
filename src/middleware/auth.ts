@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
 import { recordSession, validateSession } from "../services/session.js";
 import { UserRole } from "../types/user.js";
-import { getJwtSecret, verifyAccessToken } from "../lib/auth-utils.js";
+import { getJwtSecret, parseExpiresInToMs, verifyAccessToken } from "../lib/auth-utils.js";
 import { config } from "../config/index.js";
 
 import { JWTPayload } from "../types/auth.js";
@@ -176,28 +176,6 @@ export async function signToken(
   const fullPayload = { ...payload, jti };
 
   // Derive the session expiry from the same `expiresIn` value passed to jwt.sign.
-  const parseExpiresInToMs = (val: string | number): number => {
-    if (typeof val === 'number') return val * 1000
-    // Accept formats like '30s', '15m', '1h', '2d' or a numeric string of seconds
-    const m = /^([0-9]+)(s|m|h|d)$/.exec(val)
-    if (m) {
-      const n = Number(m[1])
-      switch (m[2]) {
-        case 's':
-          return n * 1000
-        case 'm':
-          return n * 60 * 1000
-        case 'h':
-          return n * 60 * 60 * 1000
-        case 'd':
-          return n * 24 * 60 * 60 * 1000
-      }
-    }
-    if (/^[0-9]+$/.test(String(val))) return Number(val) * 1000
-    // Fallback to 1 hour if we cannot parse
-    return 60 * 60 * 1000
-  }
-
   const durationMs = parseExpiresInToMs(expiresIn)
   const expiresAt = new Date(Date.now() + durationMs)
 
