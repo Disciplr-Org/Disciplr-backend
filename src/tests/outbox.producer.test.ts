@@ -19,9 +19,10 @@ jest.unstable_mockModule('../services/webhooks.js', () => ({
 }))
 
 if (testDatabaseUrl) {
-  const [dbModule, poolModule, pgModule, vaultStore, outboxRelay, verifiers, vaultTransitions] = await Promise.all([
+  const [dbModule, poolModule, knexModule, pgModule, vaultStore, outboxRelay, verifiers, vaultTransitions] = await Promise.all([
     import('../db/index.js'),
     import('../db/pool.js'),
+    import('../db/knex.js'),
     import('pg'),
     import('../services/vaultStore.js'),
     import('../services/outboxRelay.js'),
@@ -79,6 +80,7 @@ if (testDatabaseUrl) {
 
     afterAll(async () => {
       await pool.end()
+      await knexModule.closeDatabase()
       await db.destroy()
     })
 
