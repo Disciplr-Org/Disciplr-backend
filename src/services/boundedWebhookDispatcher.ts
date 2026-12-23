@@ -33,45 +33,10 @@ export interface WebhookDelivery {
   payload: WebhookDeliveryPayload
 }
 
-// ── Prometheus metrics ───────────────────────────────────────────────────────
-
-/**
- * Lazy-load the existing Prometheus registry and create gauges.
- * Called on first dispatcher use.
- */
-let webhookInFlightGauge: any = null
-let webhookQueueDepthGauge: any = null
-let metricsInitialized = false
-
-async function ensureMetrics() {
-  if (metricsInitialized) return
-
-  try {
-    const client = await import('prom-client')
-    const { metricsRegistry } = await import('../routes/metrics.js')
-
-    if (metricsRegistry) {
-      webhookInFlightGauge = new client.Gauge({
-        name: 'disciplr_webhook_dispatch_in_flight',
-        help: 'Number of webhook deliveries currently in flight',
-        registers: [metricsRegistry],
-      })
-
-      webhookQueueDepthGauge = new client.Gauge({
-        name: 'disciplr_webhook_dispatch_queue_depth',
-        help: 'Number of webhook deliveries waiting in queue',
-        registers: [metricsRegistry],
-      })
-    }
-
-    // Only mark as initialized after all gauge registrations succeed
-    metricsInitialized = true
-  } catch (e) {
-    // Metrics not available, use no-op gauges
-    webhookInFlightGauge = { set: () => {} }
-    webhookQueueDepthGauge = { set: () => {} }
-  }
-}
+// Webhook dispatch gauges (`disciplr_webhook_dispatch_in_flight` and
+// `disciplr_webhook_dispatch_queue_depth`) are owned by the scrape-time
+// handler in `src/routes/metrics.ts`. That handler reads the values below
+// through `getInFlight()` and `getQueueDepth()`.
 
 // ── Bounded dispatcher ───────────────────────────────────────────────────────
 
@@ -103,7 +68,7 @@ export class BoundedWebhookDispatcher {
 
   /**
    * Enqueue a delivery for a subscriber.
-   * Updates queue depth gauge and kicks off draining if space available.
+   * Kicks off draining if space is available.
    */
   enqueue(subscriber: WebhookSubscriber, payload: WebhookDeliveryPayload): void {
     const subscriberId = subscriber.id
@@ -115,7 +80,6 @@ export class BoundedWebhookDispatcher {
     }
 
     this.queues.get(subscriberId)!.push({ subscriber, payload })
-    this.updateQueueDepthGauge()
 
     // Attempt to drain immediately
     this.drain()
@@ -134,8 +98,6 @@ export class BoundedWebhookDispatcher {
       if (!delivery) break
 
       this.inFlight++
-      this.updateInFlightGauge()
-      this.updateQueueDepthGauge()
 
       // Fire delivery in background; don't await here to allow concurrent dispatch
       this.dispatch(delivery)
@@ -147,8 +109,6 @@ export class BoundedWebhookDispatcher {
         })
         .finally(() => {
           this.inFlight--
-          this.updateInFlightGauge()
-          this.updateQueueDepthGauge()
           // Drain again to process queued deliveries
           this.drain()
         })
@@ -387,38 +347,14 @@ export class BoundedWebhookDispatcher {
   }
 
   /**
-   * Updates the in-flight Prometheus gauge.
-   */
-  private updateInFlightGauge(): void {
-    ensureMetrics().catch(() => {})
-    if (webhookInFlightGauge) {
-      webhookInFlightGauge.set(this.inFlight)
-    }
-  }
-
-  /**
-   * Updates the queue depth Prometheus gauge.
-   */
-  private updateQueueDepthGauge(): void {
-    ensureMetrics().catch(() => {})
-    let total = 0
-    for (const queue of this.queues.values()) {
-      total += queue.length
-    }
-    if (webhookQueueDepthGauge) {
-      webhookQueueDepthGauge.set(total)
-    }
-  }
-
-  /**
-   * Returns current in-flight count. Used for testing and monitoring.
+   * Returns current in-flight count. Used by `/api/metrics` and tests.
    */
   getInFlight(): number {
     return this.inFlight
   }
 
   /**
-   * Returns total queued deliveries. Used for testing and monitoring.
+   * Returns total queued deliveries. Used by `/api/metrics` and tests.
    */
   getQueueDepth(): number {
     let total = 0
@@ -444,8 +380,6 @@ export class BoundedWebhookDispatcher {
     this.queues.clear()
     this.subscriberOrder = []
     this.roundRobinIndex = 0
-    this.updateInFlightGauge()
-    this.updateQueueDepthGauge()
   }
 }
 
