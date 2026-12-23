@@ -1225,6 +1225,558 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/vaults/{id}:
+    get:
+      operationId: getVaultById
+      summary: Get a vault by ID
+      description: Returns the vault and an ETag header. Send the ETag back in
+        If-None-Match to receive 304 when unchanged. Returns 404 when the caller
+        cannot read the vault.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: ETag previously returned by GET /api/vaults/{id}; a matching value
+            returns 304.
+      responses:
+        "200":
+          description: Vault details
+          headers:
+            ETag:
+              description: Opaque validator for the current vault state.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vault"
+        "304":
+          description: Not modified; the If-None-Match validator matches the current ETag
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found or not readable by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to fetch vault
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+    patch:
+      operationId: updateVaultById
+      summary: Update a vault with optimistic locking
+      description: Requires the current revision in X-Vault-Revision. Returns 409 when
+        the revision is stale.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: X-Vault-Revision
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Current vault revision used for optimistic concurrency control.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount:
+                  type: string
+                startDate:
+                  type: string
+                  format: date-time
+                endDate:
+                  type: string
+                  format: date-time
+                verifier:
+                  type: string
+                successDestination:
+                  type: string
+                failureDestination:
+                  type: string
+                creator:
+                  type: string
+                status:
+                  type: string
+                  enum:
+                    - draft
+                    - active
+                    - completed
+                    - failed
+                    - cancelled
+                    - disputed
+      responses:
+        "200":
+          description: Vault updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vault"
+        "400":
+          description: Missing X-Vault-Revision header, invalid vault id or invalid update
+            payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Vault update conflict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to update vault
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/{id}/timeline:
+    get:
+      operationId: getVaultTimeline
+      summary: Get the audit and transaction timeline for a vault
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault timeline
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  timeline:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        timestamp:
+                          type: string
+                          format: date-time
+                        data:
+                          type: object
+                          additionalProperties: {}
+                      required:
+                        - timestamp
+                        - data
+                required:
+                  - timeline
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found or not readable by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{id}/cancel:
+    post:
+      operationId: cancelVault
+      summary: Cancel a draft or active vault
+      description: Only the vault creator or an admin can cancel. Cancelling an
+        already cancelled vault is idempotent.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                  idempotent:
+                    type: boolean
+                  vault:
+                    $ref: "#/components/schemas/Vault"
+                required:
+                  - message
+                  - id
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{id}/dispute:
+    post:
+      operationId: disputeVault
+      summary: Place an active vault into disputed state
+      description: Admin-only. Blocks slash and claim until the dispute is resolved.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault placed into disputed state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                  - message
+                  - id
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Vault cannot be disputed in its current state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/{id}/resolve-dispute:
+    post:
+      operationId: resolveVaultDispute
+      summary: Resolve a disputed vault
+      description: Admin-only. Transitions a disputed vault to the requested target status.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target:
+                  type: string
+                  enum:
+                    - active
+                    - completed
+                    - failed
+              required:
+                - target
+      responses:
+        "200":
+          description: Vault dispute resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                      - active
+                      - completed
+                      - failed
+                required:
+                  - message
+                  - id
+                  - status
+        "400":
+          description: Invalid target or invalid vault id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Vault is not in disputed state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/user/{address}:
+    get:
+      operationId: getUserVaults
+      summary: List a user's vaults
+      description: Admin-only or self-only. The address must be a valid Stellar G or M
+        public key; non-self callers receive 403.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: address
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stellar G or M public key of the user
+      responses:
+        "200":
+          description: Vaults belonging to the user
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Vault"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Caller is not the user and not an admin
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to fetch user vaults
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/vaults/{vaultId}/milestones:
     post:
       operationId: createMilestone

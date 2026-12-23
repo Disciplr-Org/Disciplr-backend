@@ -336,6 +336,55 @@ describe('Vault and milestone read authorisation (Issue #1719)', () => {
     })
   })
 
+  describe('x-wallet-address header does not grant vault access (#2019)', () => {
+    it("stranger spoofing creator via header gets 404 on GET /api/vaults/:id", async () => {
+      const res = await request(app)
+        .get(`/api/vaults/${personalVaultId}`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .set('x-wallet-address', creatorWallet)
+
+      expect(res.status).toBe(404)
+      expect(res.body).not.toHaveProperty('amount')
+      expect(res.body).not.toHaveProperty('milestones')
+    })
+
+    it("stranger spoofing creator via header gets 403 on GET /api/vaults/user/:address", async () => {
+      const res = await request(app)
+        .get(`/api/vaults/user/${creatorWallet}`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .set('x-wallet-address', creatorWallet)
+
+      expect(res.status).toBe(403)
+    })
+
+    it('JWT with walletAddress claim equal to creator can read vault by id', async () => {
+      const walletClaimToken = generateValidToken({
+        userId: strangerWallet,
+        role: UserRole.USER,
+        walletAddress: creatorWallet,
+      })
+      const res = await request(app)
+        .get(`/api/vaults/${personalVaultId}`)
+        .set('Authorization', `Bearer ${walletClaimToken}`)
+
+      expect(res.status).toBe(200)
+      expect(res.body.id).toBe(personalVaultId)
+    })
+
+    it("JWT with walletAddress claim equal to creator can view that address's vaults", async () => {
+      const walletClaimToken = generateValidToken({
+        userId: strangerWallet,
+        role: UserRole.USER,
+        walletAddress: creatorWallet,
+      })
+      const res = await request(app)
+        .get(`/api/vaults/user/${creatorWallet}`)
+        .set('Authorization', `Bearer ${walletClaimToken}`)
+
+      expect(res.status).toBe(200)
+    })
+  })
+
   // ─── Unit tests for canReadVault ───────────────────────────────────────────
   describe('canReadVault unit tests', () => {
     const testVault: PersistedVault = {
