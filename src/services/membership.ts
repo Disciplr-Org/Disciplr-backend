@@ -134,24 +134,46 @@ export const listOrgMemberships = async (
 }
 
 /**
- * Look up the org-membership row binding a user to an organization.
+ * Look up the effective org-membership row binding a user to an organization
+ * across both org-level and team-level grants (highest role wins).
  *
  * Authorization decisions on org-scoped resources (e.g. binding an API key to
- * an organization) must be derived from this server-side row — never from
- * client-supplied state. Uses the `org_members` table, the same membership
- * source the org-access middleware authorizes against.
+ * an organization, org access middleware, vault read access) must be derived
+ * from this server-side `memberships` row — never from client-supplied state.
  *
- * @returns The membership row, or `null` when the user is not a member.
+ * @returns The highest-ranked membership row, or `null` when the user is not a member.
+ */
+export const getEffectiveOrgMembership = async (
+  orgId: string,
+  userId: string,
+): Promise<Membership | null> => {
+  const memberships = await db('memberships')
+    .where({ organization_id: orgId, user_id: userId })
+    .select('*')
+
+  if (!memberships || memberships.length === 0) {
+    return null
+  }
+
+  return memberships.reduce<Membership>(
+    (highest, current) =>
+      getOrgRoleRank(current.role) > getOrgRoleRank(highest.role)
+        ? current
+        : highest,
+    memberships[0],
+  )
+}
+
+/**
+ * Look up the effective org-membership row binding a user to an organization.
+ *
+ * @returns The highest-ranked membership row, or `null` when the user is not a member.
  */
 export const getOrgMembership = async (
   orgId: string,
   userId: string,
 ): Promise<Membership | null> => {
-  const membership = await db('org_members')
-    .where({ org_id: orgId, user_id: userId })
-    .first()
-
-  return membership ?? null
+  return getEffectiveOrgMembership(orgId, userId)
 }
 
 export const getUserOrganizationRole = async (

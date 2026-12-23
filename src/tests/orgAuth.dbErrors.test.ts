@@ -17,7 +17,10 @@ import type { NextFunction, Request, Response } from 'express'
 const mockFirst = jest.fn<() => Promise<unknown>>()
 const mockWhere = jest.fn(() => ({ first: mockFirst }))
 const mockDb = jest.fn((table: string) => ({
-  where: () => ({ first: () => promiseForTable(table) }),
+  where: () => ({
+    first: () => promiseForTable(table),
+    select: () => promiseForTable(table),
+  }),
 }))
 
 /**
@@ -88,21 +91,19 @@ describe('requireOrgRole / requireTeamRole DB error handling', () => {
   })
 
   it('returns 403 when org membership is missing (no-row, not an exception)', async () => {
-    // requireOrgRole first proves the org exists (first query), then looks up
-    // membership (second query) — the missing row is the membership, not the org.
-    mockFirst
-      .mockResolvedValueOnce({ id: 'org-1' })
-      .mockResolvedValue(undefined)
+    // requireOrgRole first proves the org exists (handled by promiseForTable), then looks up
+    // membership (second query) — empty result means missing membership.
+    mockFirst.mockResolvedValue([])
 
     const res = await request(buildOrgApp()).get('/orgs/org-1/secure')
 
     expect(res.status).toBe(403)
     expect(res.body.error).toMatch(/requires organization role/i)
-    expect(mockDb).toHaveBeenCalledWith('org_members')
+    expect(mockDb).toHaveBeenCalledWith('memberships')
   })
 
   it('returns 403 when org membership role is insufficient', async () => {
-    mockFirst.mockResolvedValue({ role: 'member' })
+    mockFirst.mockResolvedValue([{ role: 'member' }])
 
     const res = await request(buildOrgApp()).get('/orgs/org-1/secure')
 
@@ -111,7 +112,7 @@ describe('requireOrgRole / requireTeamRole DB error handling', () => {
   })
 
   it('allows the request when org membership role matches', async () => {
-    mockFirst.mockResolvedValue({ role: 'admin' })
+    mockFirst.mockResolvedValue([{ role: 'admin' }])
 
     const res = await request(buildOrgApp()).get('/orgs/org-1/secure')
 
@@ -119,7 +120,7 @@ describe('requireOrgRole / requireTeamRole DB error handling', () => {
     expect(res.body).toEqual({ ok: true })
   })
 
-  it('propagates unexpected org_members DB errors as 500 (not 403)', async () => {
+  it('propagates unexpected memberships DB errors as 500 (not 403)', async () => {
     mockFirst.mockRejectedValue(new Error('connection refused'))
 
     const res = await request(buildOrgApp()).get('/orgs/org-1/secure')

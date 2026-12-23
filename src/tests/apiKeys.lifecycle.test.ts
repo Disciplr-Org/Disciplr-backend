@@ -14,8 +14,14 @@ const mockDb = jest.fn((table: string) => ({
   where: jest.fn((pred: Record<string, string>) => ({
     first: jest.fn(async () => {
       if (table === 'organizations') return mockOrgs.get(pred.id) ?? null
-      if (table === 'org_members') return mockMemberships.get(`${pred.org_id}:${pred.user_id}`) ?? null
       return null
+    }),
+    select: jest.fn(async () => {
+      if (table === 'memberships') {
+        const m = mockMemberships.get(`${pred.organization_id}:${pred.user_id}`)
+        return m ? [m] : []
+      }
+      return []
     }),
   })),
 }))
