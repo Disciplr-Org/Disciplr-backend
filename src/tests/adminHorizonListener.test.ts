@@ -181,7 +181,7 @@ jest.unstable_mockModule('../services/featureFlags.js', () => ({
   getAllFlags: jest.fn(),
 }))
 jest.unstable_mockModule('../security/abuse-monitor.js', () => ({ getAbuseCategoryCounts: jest.fn(() => ({})) }))
-jest.unstable_mockModule('../lib/auth-utils.js', () => ({ generateImpersonationToken: jest.fn() }))
+jest.unstable_mockModule('../lib/auth-utils.js', () => ({ generateImpersonationToken: jest.fn(), parseExpiresInToMs: jest.fn() }))
 jest.unstable_mockModule('../lib/prismaScope.js', () => ({ getPrisma: jest.fn() }))
 jest.unstable_mockModule('../services/embeddingProvider.js', () => ({
   detectEmbeddingDrift: jest.fn(),

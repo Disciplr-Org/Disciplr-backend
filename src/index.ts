@@ -9,7 +9,12 @@ import { initTracing } from "./observability/tracing.js";
 
 import { app } from "./app.js";
 import { bootstrapApp } from "./app-bootstrap.js";
-import { startExpirationChecker, startCohortRefreshScheduler } from "./services/expirationScheduler.js";
+import {
+  startExpirationChecker,
+  stopExpirationChecker,
+  startCohortRefreshScheduler,
+  stopCohortRefreshScheduler,
+} from "./services/expirationScheduler.js";
 import { initializeDatabase } from "./db/database.js";
 import { closePgPool } from "./db/pool.js";
 import { getEtlWorker } from "./services/etlWorker.js";
@@ -76,6 +81,10 @@ const shutdownHandler = createShutdownHandler({
   server,
   jobSystem,
   etlWorker,
+  stopSchedulers: () => {
+    stopExpirationChecker();
+    stopCohortRefreshScheduler();
+  },
   closeDb: closePgPool,
 });
 

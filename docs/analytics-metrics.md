@@ -116,7 +116,7 @@ const milestoneMap = loader.loadMilestones(vaultIds)   // 1 query
 | N vault queries     | 1 vault query           |
 | N milestone queries | 1 milestone query       |
 
-See `src/tests/performance/analyticsBatch.perf.test.ts` for coverage of dedup,
+See `src/tests/analyticsBatchLoader.test.ts` for coverage of dedup,
 query-count reduction, result parity, and tenant isolation.
 
 ---

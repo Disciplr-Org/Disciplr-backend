@@ -1,8 +1,12 @@
+import type { Knex } from 'knex'
 import db from '../db/index.js'
 import type { Organization, CreateOrganizationInput } from '../types/enterprise.js'
 
-export const createOrganization = async (input: CreateOrganizationInput): Promise<Organization> => {
-  const [org] = await db('organizations')
+export const createOrganization = async (
+  input: CreateOrganizationInput,
+  trx?: Knex.Transaction,
+): Promise<Organization> => {
+  const [org] = await (trx ?? db)('organizations')
     .insert({
       name: input.name,
       slug: input.slug,

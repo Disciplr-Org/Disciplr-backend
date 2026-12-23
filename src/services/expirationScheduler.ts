@@ -1,7 +1,11 @@
+import type { PoolClient } from "pg";
 import db from "../db/index.js";
+import { getPgPool } from "../db/pool.js";
+import { jobNameToAdvisoryLockKey } from "../db/advisoryLock.js";
 import { createSettlementOperation } from "./settlementOperations.js";
 
 const BATCH_SIZE = 50;
+const COHORT_REFRESH_JOB_NAME = "vault_cohort_refresh_job";
 
 let intervalId: ReturnType<typeof setInterval> | null = null;
 let cohortIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -137,6 +141,71 @@ export const startCohortRefreshScheduler = (intervalMs = 3_600_000): void => {
 
   const runRefresh = async () => {
     const now = new Date();
+    const pool = getPgPool();
+
+    if (pool) {
+      const [key1, key2] = jobNameToAdvisoryLockKey(COHORT_REFRESH_JOB_NAME);
+      let client: PoolClient | null = null;
+      let acquired = false;
+      try {
+        client = await pool.connect();
+        const lockResult = await client.query<{ acquired: boolean }>(
+          "SELECT pg_try_advisory_lock($1, $2) AS acquired",
+          [key1, key2],
+        );
+        acquired = Boolean(lockResult.rows[0]?.acquired);
+
+        if (!acquired) {
+          console.debug(
+            `[CohortRefreshScheduler] Advisory lock not acquired for ${COHORT_REFRESH_JOB_NAME}, skipping run`,
+          );
+          return;
+        }
+
+        await client.query(
+          "REFRESH MATERIALIZED VIEW CONCURRENTLY vault_cohort_retention",
+        );
+
+        await db("scheduler_heartbeats")
+          .insert({
+            name: COHORT_REFRESH_JOB_NAME,
+            last_run_at: now,
+          })
+          .onConflict("name")
+          .merge({
+            last_run_at: now,
+          });
+
+        lastRefreshSuccess = true;
+        lastRefreshError = null;
+      } catch (error: any) {
+        lastRefreshSuccess = false;
+        lastRefreshError = error;
+        console.error(
+          "[CohortRefreshScheduler] Failed to refresh materialized view:",
+          error,
+        );
+      } finally {
+        if (client) {
+          if (acquired) {
+            try {
+              await client.query("SELECT pg_advisory_unlock($1, $2)", [
+                key1,
+                key2,
+              ]);
+            } catch (unlockError) {
+              console.error(
+                `[CohortRefreshScheduler] Failed to release advisory lock for ${COHORT_REFRESH_JOB_NAME}:`,
+                unlockError,
+              );
+            }
+          }
+          client.release();
+        }
+      }
+      return;
+    }
+
     try {
       await db.raw(
         "REFRESH MATERIALIZED VIEW CONCURRENTLY vault_cohort_retention",
@@ -144,7 +213,7 @@ export const startCohortRefreshScheduler = (intervalMs = 3_600_000): void => {
 
       await db("scheduler_heartbeats")
         .insert({
-          name: "vault_cohort_refresh_job",
+          name: COHORT_REFRESH_JOB_NAME,
           last_run_at: now,
         })
         .onConflict("name")

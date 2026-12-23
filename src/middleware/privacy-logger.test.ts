@@ -82,6 +82,17 @@ describe('redact() — basic behavior', () => {
     expect(redact({ tok: 'header.payload.signature' })).toEqual({ tok: REDACTED })
   })
 
+  it('masks URL credentials and token query parameters while keeping surrounding text', () => {
+    const result = redact({
+      error: 'POST https://user:pass@host/path?token=abc123&ok=1 failed',
+    }) as { error: string }
+    expect(result.error).not.toContain('user:pass')
+    expect(result.error).not.toContain('abc123')
+    expect(result.error).toContain(`${REDACTED}@host/path`)
+    expect(result.error).toContain(`token=${REDACTED}`)
+    expect(result.error).toContain('failed')
+  })
+
   it('uses allowlist mode correctly', () => {
     const input = { id: '123', secret: 'abc', other: 'def' }
     expect(redact(input, new WeakSet(), true)).toEqual({

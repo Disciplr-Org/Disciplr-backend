@@ -1,5 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { WebhookSubscriberRepository } from '../repositories/webhookSubscriberRepository.js'
+import {
+  WebhookSubscriberRepository,
+  type ListDeliveryAttemptsOptions,
+  type ListDeliveryAttemptsResult,
+} from '../repositories/webhookSubscriberRepository.js'
 import { retryWithBackoff } from '../utils/retry.js'
 import {
   EgressBlockedError,
@@ -651,6 +655,11 @@ export const isPreviousSecretInGrace = (subscriber: WebhookSubscriber): boolean 
 
 export const listSubscribers = async (organizationId: string): Promise<WebhookSubscriber[]> =>
   repo.findByOrg(organizationId)
+
+export const listDeliveryAttempts = async (
+  subscriberId: string,
+  opts: ListDeliveryAttemptsOptions,
+): Promise<ListDeliveryAttemptsResult> => repo.listDeliveryAttempts(subscriberId, opts)
 
 /**
  * Updates the field masking policy for a subscriber.

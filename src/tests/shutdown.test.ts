@@ -203,4 +203,33 @@ describe("createShutdownHandler", () => {
     expect(mockSetDraining.mock.calls).toEqual([[true], [false]]);
     expect(process.exit).toHaveBeenCalledWith(0);
   });
+
+  it("calls stopSchedulers before closeDb", async () => {
+    const stopSchedulers = jest.fn<() => Promise<void>>().mockResolvedValue();
+    const closeDb = jest.fn<() => Promise<void>>().mockResolvedValue();
+    const options = createOptions({ stopSchedulers, closeDb });
+
+    await createShutdownHandler(options)("SIGTERM");
+
+    expect(stopSchedulers).toHaveBeenCalledTimes(1);
+    expect(closeDb).toHaveBeenCalledTimes(1);
+    expect(stopSchedulers.mock.invocationCallOrder[0]).toBeLessThan(
+      closeDb.mock.invocationCallOrder[0],
+    );
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("still calls closeDb when stopSchedulers throws", async () => {
+    const stopSchedulers = jest.fn<() => void>(() => {
+      throw new Error("scheduler stop failed");
+    });
+    const closeDb = jest.fn<() => Promise<void>>().mockResolvedValue();
+    const options = createOptions({ stopSchedulers, closeDb });
+
+    await createShutdownHandler(options)("SIGTERM");
+
+    expect(stopSchedulers).toHaveBeenCalledTimes(1);
+    expect(closeDb).toHaveBeenCalledTimes(1);
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
 });

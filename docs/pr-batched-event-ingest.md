@@ -32,8 +32,8 @@ Adds a batched processing path to `EventProcessor` that processes Horizon events
 ### `docs/event-processing.md`
 - Documented batch processing flow, configuration, crash recovery, and throughput metric
 
-### `src/tests/eventProcessor.batch.test.ts`
-Comprehensive test coverage:
+### Batch Event Processor Tests
+Note: No standalone batch event processor test file currently exists in `src/tests/`. Intended coverage areas:
 
 **Basic batch processing:**
 - Processes unique events and records all as processed
