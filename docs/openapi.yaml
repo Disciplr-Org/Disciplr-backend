@@ -1159,6 +1159,365 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/auth/refresh:
+    post:
+      operationId: refreshAuthToken
+      summary: Rotate a refresh token
+      description: Exchanges a valid refresh token for a new access/refresh token
+        pair. Presenting a reused or revoked refresh token triggers
+        refresh-token family revocation and returns 401.
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+              required:
+                - refreshToken
+      responses:
+        "200":
+          description: Token pair rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken:
+                    type: string
+                  refreshToken:
+                    type: string
+                required:
+                  - accessToken
+                  - refreshToken
+        "400":
+          description: Request validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Invalid, expired, reused, or revoked refresh token; the whole
+            refresh-token family is revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Request rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Database operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/logout:
+    post:
+      operationId: logoutAuthSession
+      summary: Log out the current session
+      description: Revokes the current access-token session and, when a refreshToken
+        is supplied, its refresh-token family. Repeating the request is safe.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+      responses:
+        "200":
+          description: Successfully logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+        "400":
+          description: Request validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/logout-all:
+    post:
+      operationId: logoutAllAuthSessions
+      summary: Log out all sessions for the current user
+      description: Revokes every access-token session and refresh token owned by the
+        authenticated user.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Successfully logged out from all devices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/webauthn/challenge:
+    post:
+      operationId: createWebAuthnStepUpChallenge
+      summary: Issue a WebAuthn step-up challenge
+      description: Issues a single-use UUID nonce for step-up authentication. Submit
+        it with a WebAuthn assertion to receive an X-Step-Up-Session-Id for
+        step-up-protected routes.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Step-up challenge issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nonce:
+                    type: string
+                    format: uuid
+                  expiresAt:
+                    type: integer
+                    description: Challenge expiry as epoch milliseconds
+                  ttlSeconds:
+                    type: integer
+                  challenge:
+                    type: string
+                    enum:
+                      - webauthn-step-up
+                required:
+                  - nonce
+                  - expiresAt
+                  - ttlSeconds
+                  - challenge
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/webauthn/assert:
+    post:
+      operationId: verifyWebAuthnStepUpAssertion
+      summary: Verify a WebAuthn step-up assertion
+      description: "Validates the assertion against webauthnAssertSchema: `nonce` must
+        be a UUID; `credentialId` must be 16–1024 characters matching
+        `^[A-Za-z0-9_-]+$`; `publicKey` must be 1–8192 characters."
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nonce:
+                  type: string
+                  format: uuid
+                credentialId:
+                  type: string
+                  minLength: 16
+                  maxLength: 1024
+                  pattern: ^[A-Za-z0-9_-]+$
+                publicKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+              required:
+                - nonce
+                - credentialId
+                - publicKey
+      responses:
+        "200":
+          description: Assertion accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - success
+        "400":
+          description: Missing WebAuthn assertion data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing bearer token or invalid/expired step-up assertion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/users/{id}/role:
+    post:
+      operationId: updateUserRoleWithStepUp
+      summary: Change another user’s role (admin only, step-up required)
+      description: "Admin-only. Requires a valid step-up session via the
+        `X-Step-Up-Session-Id` header (or `stepUpSessionId` in the JSON body).
+        Only changes are audited; requesting the role the user already has is a
+        no-op that returns 200 with `idempotent: true` and `auditLogId: null`."
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Target user id (must not be the caller)
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: "Step-up session id from POST /api/auth/webauthn/assert. Read by
+            requireStepUp; may alternatively be supplied as `stepUpSessionId` in
+            the JSON body. Missing or invalid step-up returns 401 with
+            `stepUpRequired: true`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  type: string
+                  enum:
+                    - USER
+                    - VERIFIER
+                    - ADMIN
+              required:
+                - role
+      responses:
+        "200":
+          description: "Role updated, or unchanged no-op (`idempotent: true`, `auditLogId:
+            null`)"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      role:
+                        type: string
+                        enum:
+                          - USER
+                          - VERIFIER
+                          - ADMIN
+                      lastLoginAt:
+                        type:
+                          - string
+                          - "null"
+                    required:
+                      - id
+                      - role
+                      - lastLoginAt
+                  auditLogId:
+                    type:
+                      - string
+                      - "null"
+                  idempotent:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - user
+                  - auditLogId
+        "400":
+          description: Invalid id or role, attempt to change own role, or concurrent role
+            modification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Missing/invalid bearer token or step-up authentication required
+            (`stepUpRequired: true`)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                      challenge:
+                        type: string
+                      stepUpRequired:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - error
+                      - challenge
+                      - stepUpRequired
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Target user not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/vaults:
     get:
       summary: List vaults

@@ -4,7 +4,14 @@ import {
   extendZodWithOpenApi,
 } from '@asteasolutions/zod-to-openapi'
 import { z } from 'zod'
-import { registerSchema, loginSchema } from '../lib/validation.js'
+import {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  logoutSchema,
+  userRoleUpdateSchema,
+  webauthnAssertSchema,
+} from '../lib/validation.js'
 import { ApiScope } from '../types/auth.js'
 import {
   apiKeyIdParamSchema,
@@ -166,6 +173,189 @@ registry.registerPath({
       content: { 'application/json': { schema: z.any() } },
     },
     401: { description: 'Unauthorized', content: { 'application/json': { schema: z.any() } } },
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/refresh',
+  operationId: 'refreshAuthToken',
+  summary: 'Rotate a refresh token',
+  description:
+    'Exchanges a valid refresh token for a new access/refresh token pair. Presenting a reused or ' +
+    'revoked refresh token triggers refresh-token family revocation and returns 401.',
+  tags: ['Auth'],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: refreshSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Token pair rotated',
+      z.object({ accessToken: z.string(), refreshToken: z.string() }),
+    ),
+    400: jsonResponse('Request validation failed', ErrorEnvelope),
+    401: jsonResponse(
+      'Invalid, expired, reused, or revoked refresh token; the whole refresh-token family is revoked',
+      ErrorEnvelope,
+    ),
+    429: jsonResponse('Request rate limit exceeded', ErrorEnvelope),
+    503: jsonResponse('Database operation failed', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/logout',
+  operationId: 'logoutAuthSession',
+  summary: 'Log out the current session',
+  description:
+    'Revokes the current access-token session and, when a refreshToken is supplied, its refresh-token family. ' +
+    'Repeating the request is safe.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    body: {
+      required: false,
+      content: { 'application/json': { schema: logoutSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Successfully logged out', z.object({ message: z.string() })),
+    400: jsonResponse('Request validation failed', ErrorEnvelope),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/logout-all',
+  operationId: 'logoutAllAuthSessions',
+  summary: 'Log out all sessions for the current user',
+  description: 'Revokes every access-token session and refresh token owned by the authenticated user.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse('Successfully logged out from all devices', z.object({ message: z.string() })),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/webauthn/challenge',
+  operationId: 'createWebAuthnStepUpChallenge',
+  summary: 'Issue a WebAuthn step-up challenge',
+  description:
+    'Issues a single-use UUID nonce for step-up authentication. Submit it with a WebAuthn assertion ' +
+    'to receive an X-Step-Up-Session-Id for step-up-protected routes.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse(
+      'Step-up challenge issued',
+      z.object({
+        nonce: z.string().uuid(),
+        expiresAt: z.number().int().describe('Challenge expiry as epoch milliseconds'),
+        ttlSeconds: z.number().int(),
+        challenge: z.literal('webauthn-step-up'),
+      }),
+    ),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/webauthn/assert',
+  operationId: 'verifyWebAuthnStepUpAssertion',
+  summary: 'Verify a WebAuthn step-up assertion',
+  description:
+    'Validates the assertion against webauthnAssertSchema: `nonce` must be a UUID; `credentialId` must be ' +
+    '16–1024 characters matching `^[A-Za-z0-9_-]+$`; `publicKey` must be 1–8192 characters.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: webauthnAssertSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Assertion accepted', z.object({ success: z.literal(true) })),
+    400: jsonResponse('Missing WebAuthn assertion data', ErrorEnvelope),
+    401: jsonResponse('Missing bearer token or invalid/expired step-up assertion', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/users/{id}/role',
+  operationId: 'updateUserRoleWithStepUp',
+  summary: 'Change another user’s role (admin only, step-up required)',
+  description:
+    'Admin-only. Requires a valid step-up session via the `X-Step-Up-Session-Id` header (or `stepUpSessionId` ' +
+    'in the JSON body). Only changes are audited; requesting the role the user already has is a no-op that ' +
+    'returns 200 with `idempotent: true` and `auditLogId: null`.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  parameters: [
+    {
+      name: 'id',
+      in: 'path',
+      required: true,
+      schema: { type: 'string', format: 'uuid' },
+      description: 'Target user id (must not be the caller)',
+    },
+    {
+      name: 'X-Step-Up-Session-Id',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' },
+      description:
+        'Step-up session id from POST /api/auth/webauthn/assert. Read by requireStepUp; may alternatively be ' +
+        'supplied as `stepUpSessionId` in the JSON body. Missing or invalid step-up returns 401 with ' +
+        '`stepUpRequired: true`.',
+    },
+  ],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: userRoleUpdateSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Role updated, or unchanged no-op (`idempotent: true`, `auditLogId: null`)',
+      z.object({
+        user: z.object({
+          id: z.string(),
+          role: z.enum(['USER', 'VERIFIER', 'ADMIN']),
+          lastLoginAt: z.string().nullable(),
+        }),
+        auditLogId: z.string().nullable(),
+        idempotent: z.literal(true).optional(),
+      }),
+    ),
+    400: jsonResponse(
+      'Invalid id or role, attempt to change own role, or concurrent role modification',
+      ErrorEnvelope,
+    ),
+    401: jsonResponse(
+      'Missing/invalid bearer token or step-up authentication required (`stepUpRequired: true`)',
+      z.union([
+        z.object({
+          error: z.string(),
+          challenge: z.string(),
+          stepUpRequired: z.literal(true),
+        }),
+        ErrorEnvelope,
+      ]),
+    ),
+    403: jsonResponse('Admin role required', ErrorEnvelope),
+    404: jsonResponse('Target user not found', ErrorEnvelope),
   },
 })
 
