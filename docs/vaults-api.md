@@ -166,7 +166,7 @@ The validation logic is covered by comprehensive tests including:
 - Creator field validation
 - Complex multi-field error scenarios
 
-### Integration Tests (`src/routes/vaults.test.ts`)
+### Integration Tests (`api/__tests__/vaults.test.mjs`, `src/routes/vaults.idempotency.test.ts`)
 
 - HTTP-level validation testing
 - Malformed payload handling

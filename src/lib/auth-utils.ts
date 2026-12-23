@@ -113,8 +113,41 @@ function findKeyByKid(keys: JwtKey[], kid: string): JwtKey {
   return key;
 }
 
+// --------------- Duration Parsing ---------------
+/**
+ * Parse a JWT `expiresIn` value (e.g. `'30s'`, `'15m'`, `'1h'`, `'2d'`, or seconds)
+ * into milliseconds. Falls back to `fallbackMs` (default 1 hour) if unparseable.
+ */
+export const parseExpiresInToMs = (
+  val: string | number,
+  fallbackMs = 60 * 60 * 1000,
+): number => {
+  if (typeof val === 'number') return val * 1000;
+  // Accept formats like '30s', '15m', '1h', '2d' or a numeric string of seconds
+  const m = /^([0-9]+)(s|m|h|d)$/.exec(val);
+  if (m) {
+    const n = Number(m[1]);
+    switch (m[2]) {
+      case 's':
+        return n * 1000;
+      case 'm':
+        return n * 60 * 1000;
+      case 'h':
+        return n * 60 * 60 * 1000;
+      case 'd':
+        return n * 24 * 60 * 60 * 1000;
+    }
+  }
+  if (/^[0-9]+$/.test(String(val))) return Number(val) * 1000;
+  return fallbackMs;
+};
+
 // --------------- JWT Generation ---------------
-export const generateAccessToken = (payload: { userId: string; role: string; jti?: string; impersonator?: string }, env?: Env): string => {
+export const generateAccessToken = (
+  payload: { userId: string; role: string; jti?: string; impersonator?: string },
+  env?: Env,
+  options?: { expiresIn?: string | number },
+): string => {
   let keys: JwtKey[] = [];
   let resolvedEnv: Env | undefined;
   try {
@@ -126,6 +159,13 @@ export const generateAccessToken = (payload: { userId: string; role: string; jti
     // ignore
   }
   const { issuer, audience } = getJwtClaimOptions(resolvedEnv);
+  const expiresIn = (
+    options?.expiresIn ??
+    env?.JWT_ACCESS_EXPIRES_IN ??
+    process.env.JWT_ACCESS_EXPIRES_IN ??
+    resolvedEnv?.JWT_ACCESS_EXPIRES_IN ??
+    '15m'
+  ) as any;
   const currentKey = getCurrentKey(keys);
   if (!currentKey) {
     // Fallback to single secret for legacy setups
@@ -136,7 +176,7 @@ export const generateAccessToken = (payload: { userId: string; role: string; jti
       ...(payload.jti && { jti: payload.jti }),
       ...(payload.impersonator && { impersonator: payload.impersonator }),
     }, ACCESS_SECRET, {
-      expiresIn: (process.env.JWT_IMPERSONATION_EXPIRES_IN || '15m') as any,
+      expiresIn,
       issuer,
       audience,
     });
@@ -150,20 +190,32 @@ export const generateAccessToken = (payload: { userId: string; role: string; jti
     ...(payload.impersonator && { impersonator: payload.impersonator }),
   };
   return jwt.sign(fullPayload, currentKey.secret, {
-    expiresIn: (process.env.JWT_IMPERSONATION_EXPIRES_IN || '15m') as any,
+    expiresIn,
     issuer,
     audience,
     header: { kid: currentKey.kid, alg: 'HS256' },
   });
 };
 
-export const generateImpersonationToken = (impersonatorId: string, targetUserId: string, targetRole: string, env?: Env): string => {
-  return generateAccessToken({
-    userId: targetUserId,
-    role: targetRole,
-    impersonator: impersonatorId,
-    jti: randomUUID(),
-  }, env);
+export const generateImpersonationToken = (
+  impersonatorId: string,
+  targetUserId: string,
+  targetRole: string,
+  options?: { jti?: string; expiresIn?: string | number },
+  env?: Env,
+): string => {
+  const jti = options?.jti ?? randomUUID();
+  const expiresIn = options?.expiresIn ?? process.env.JWT_IMPERSONATION_EXPIRES_IN ?? '15m';
+  return generateAccessToken(
+    {
+      userId: targetUserId,
+      role: targetRole,
+      impersonator: impersonatorId,
+      jti,
+    },
+    env,
+    { expiresIn },
+  );
 };
 
 export const generateRefreshToken = (payload: { userId: string; jti?: string }, env?: Env): string => {

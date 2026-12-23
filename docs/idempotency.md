@@ -230,9 +230,9 @@ Rows present before the migration receive `NULL` for both columns and are treate
 | DB service | `src/services/idempotency.ts` → `IdempotencyService.getStoredResponse` / `storeResponse` |
 | Route integration (vaults) | `src/routes/vaults.ts` → `POST /` handler (owner extracted from `req.user` / `req.apiKeyAuth`) |
 | Route integration (verifications) | `src/routes/verifications.ts` → `POST /` handler |
-| Unit tests | `src/tests/eventIdempotency.test.ts` |
+| Conflict & unit tests | `src/tests/idempotency.conflict.test.ts` |
 | Boundary tests (vaults) | `src/routes/vaults.idempotency.test.ts`, `src/services/vaultValidation.test.ts`, `src/services/vaultCreationIdempotency.test.ts` |
-| Route-level tests (vaults) | `tests/vaults.test.ts` and `src/routes/vaults.test.ts` |
+| Route-level tests (vaults) | `api/__tests__/idempotency.test.mjs` and `src/routes/vaults.idempotency.test.ts` |
 | Route-level tests (verifications) | `src/tests/verifications.idempotency.test.ts` |
-| Owner-binding tests | `src/tests/idempotency.ownerBinding.test.ts` |
+| Owner-binding tests | No standalone owner-binding test file currently exists |
 | DB migration | `db/migrations/20260628000000_add_owner_to_idempotency_keys.cjs` |

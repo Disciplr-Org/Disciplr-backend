@@ -21,6 +21,8 @@
     "migrate:rollback": "knex migrate:rollback --knexfile knexfile.cjs",
     "migrate:status": "knex migrate:status --knexfile knexfile.cjs",
     "lint:migrations": "node scripts/lint-migrations.cjs",
+    "check:env": "node scripts/check-env-example.mjs",
+    "check:schema": "node scripts/check-schema.mjs",
     "openapi:generate": "tsx src/docs/generate-spec.ts",
     "openapi:typecheck": "tsc --noEmit -p tsconfig.docs.json",
     "openapi:lint": "redocly lint docs/openapi.yaml",

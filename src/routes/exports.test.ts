@@ -1,7 +1,14 @@
 import crypto, { randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
-import { describe, expect, it, beforeEach, afterAll, jest } from '@jest/globals'
+import { describe, expect, it, beforeEach, afterEach, afterAll, jest } from '@jest/globals'
 import type { Request, Response } from 'express'
+import type { S3Client } from '@aws-sdk/client-s3'
+import {
+  setS3ClientFactory,
+  resetS3ClientFactory,
+  setPresigner,
+  resetPresigner,
+} from '../services/exportS3.js'
 import {
   createJob,
   getJob,
@@ -67,10 +74,12 @@ type MockResponse = {
   json: (body: unknown) => MockResponse
   setHeader: (name: string, value: string | number) => MockResponse
   send: (body: unknown) => MockResponse
+  redirect: (statusCode: number, url: string) => MockResponse
   statusCode?: number
   jsonBody?: unknown
   headers: Record<string, string | number>
   sentBody?: unknown
+  redirectUrl?: string
 }
 
 const createMockResponse = (): MockResponse => {
@@ -92,9 +101,47 @@ const createMockResponse = (): MockResponse => {
       response.sentBody = body
       return response
     },
+    redirect(statusCode: number, url: string) {
+      response.statusCode = statusCode
+      response.redirectUrl = url
+      response.headers.Location = url
+      return response
+    },
   }
 
   return response
+}
+
+const stubS3Client = (): S3Client => {
+  const send = jest.fn(async (cmd: any) => {
+    const name = cmd?.constructor?.name ?? ''
+    if (name === 'CreateMultipartUploadCommand') return { UploadId: 'stub-upload' }
+    if (name === 'UploadPartCommand') return { ETag: `"part-${cmd.input.PartNumber}"` }
+    if (name === 'CompleteMultipartUploadCommand') return { ETag: '"complete"' }
+    return { ETag: '"stub-etag"' }
+  })
+  return {
+    send,
+    config: {
+      requestHandler: { metadata: { handlerProtocol: 'h2' } },
+      requestChecksumCalculation: jest.fn().mockResolvedValue('WHEN_SUPPORTED'),
+      endpointProvider: jest.fn().mockResolvedValue({ url: new URL('https://s3.us-east-1.amazonaws.com') }),
+      region: async () => 'us-east-1',
+      credentials: async () => ({ accessKeyId: 'test-key', secretAccessKey: 'test-secret' }),
+      signerConstructor: jest.fn(),
+      systemClockOffset: 0,
+    },
+    middlewareStack: {
+      clone: jest.fn().mockReturnThis(),
+      use: jest.fn(),
+      concat: jest.fn(),
+      applyToStack: jest.fn(),
+      identify: jest.fn(),
+      identifyOnResolve: jest.fn(),
+      resolve: jest.fn(),
+      addRelativeTo: jest.fn(),
+    },
+  } as unknown as S3Client
 }
 
 const createMockJobSystem = () => ({
@@ -153,6 +200,14 @@ describe('Export routes and CSV behavior', () => {
       created_at: new Date().toISOString(),
       ...entry,
     }))
+  })
+
+  afterEach(() => {
+    delete process.env.EXPORT_S3_BUCKET
+    delete process.env.EXPORT_S3_REGION
+    delete process.env.EXPORT_SIGNED_URL_SHORT_TTL_S
+    resetS3ClientFactory()
+    resetPresigner()
   })
 
   afterAll(async () => {
@@ -665,6 +720,120 @@ describe('Export routes and CSV behavior', () => {
     )
     expect(res.statusCode).toBeUndefined()
     expect(res.headers['Content-Type']).toBe('application/json; charset=utf-8')
+  })
+
+  // ── S3-backed downloads on the token route ───────────────────────────────
+  const createCompletedS3Job = async (userId: string) => {
+    process.env.EXPORT_S3_BUCKET = 'exports-bucket'
+    process.env.EXPORT_S3_REGION = 'us-east-1'
+    process.env.EXPORT_SIGNED_URL_SHORT_TTL_S = '45'
+    setS3ClientFactory(stubS3Client)
+    const presign = jest.fn(
+      async (_client: unknown, command: any, options: { expiresIn: number }) =>
+        `https://exports-bucket.s3.us-east-1.amazonaws.com/${command.input.Key}?X-Amz-Expires=${options.expiresIn}`,
+    )
+    setPresigner(presign)
+
+    const job = await createJob({
+      userId,
+      isAdmin: false,
+      scope: 'vaults',
+      format: 'csv',
+      maxAttempts: 3,
+      requestHash: `hash-s3-${userId}`,
+    })
+    await processJob(job.id, [
+      { id: 'v1', creator: userId, amount: '5', status: 'active', createdAt: '2030-01-01T00:00:00.000Z' },
+    ])
+    const completed = await getJob(job.id)
+    expect(completed?.status).toBe('done')
+    expect(completed?.s3Key).toBeDefined()
+    expect(completed?.result).toBeUndefined()
+    return { job: completed!, presign }
+  }
+
+  it('redirects token downloads of S3-backed exports to a short-lived signed URL', async () => {
+    const auditEntries: any[] = []
+    setAuditLogWriterForTests(async (entry: any) => {
+      auditEntries.push(entry)
+      return { id: 'audit-s3', created_at: new Date().toISOString(), ...entry }
+    })
+    const { job, presign } = await createCompletedS3Job('user-s3')
+    const { handle } = getRouteHandler('/download/:token', 'get')
+    const token = mockSignDownloadToken(job.id, 'user-s3', 3600) as string
+    const response = createMockResponse()
+
+    await handle(
+      { params: { token }, headers: {}, query: {} } as unknown as Request,
+      response as unknown as Response,
+    )
+
+    expect(response.statusCode).toBe(302)
+    expect(response.headers.Location).toContain('exports-bucket.s3.us-east-1.amazonaws.com')
+    expect(response.headers.Location).toContain('X-Amz-Expires=45')
+    expect(presign).toHaveBeenCalledTimes(1)
+    expect(auditEntries).toHaveLength(1)
+    expect(auditEntries[0]).toMatchObject({
+      actor_user_id: 'user-s3',
+      action: 'export.download',
+      target_type: 'export_job',
+      target_id: job.id,
+      metadata: { storage: 's3' },
+    })
+  })
+
+  it('returns JSON for token downloads of S3 exports when redirect=false', async () => {
+    const { job } = await createCompletedS3Job('user-s3-json')
+    const { handle } = getRouteHandler('/download/:token', 'get')
+    const token = mockSignDownloadToken(job.id, 'user-s3-json', 3600) as string
+    const response = createMockResponse()
+
+    await handle(
+      { params: { token }, headers: {}, query: { redirect: 'false' } } as unknown as Request,
+      response as unknown as Response,
+    )
+
+    expect(response.statusCode).toBeUndefined()
+    expect(response.redirectUrl).toBeUndefined()
+    expect(response.jsonBody).toEqual({
+      downloadUrl: expect.stringContaining('exports-bucket.s3.us-east-1.amazonaws.com'),
+      expiresInSeconds: 45,
+    })
+  })
+
+  it('returns JSON for token downloads of S3 exports when the client accepts JSON', async () => {
+    const { job } = await createCompletedS3Job('user-s3-accept')
+    const { handle } = getRouteHandler('/download/:token', 'get')
+    const token = mockSignDownloadToken(job.id, 'user-s3-accept', 3600) as string
+    const response = createMockResponse()
+
+    await handle(
+      {
+        params: { token },
+        headers: { accept: 'application/json' },
+        query: {},
+      } as unknown as Request,
+      response as unknown as Response,
+    )
+
+    expect(response.statusCode).toBeUndefined()
+    expect(response.jsonBody).toMatchObject({ expiresInSeconds: 45 })
+  })
+
+  it('rejects a token for another user S3 job with 404 and issues no signed URL', async () => {
+    const { job, presign } = await createCompletedS3Job('owner-s3')
+    const { handle } = getRouteHandler('/download/:token', 'get')
+    const token = mockSignDownloadToken(job.id, 'intruder-user', 3600) as string
+    const response = createMockResponse()
+
+    await handle(
+      { params: { token }, headers: {}, query: {} } as unknown as Request,
+      response as unknown as Response,
+    )
+
+    expect(response.statusCode).toBe(404)
+    expect(response.redirectUrl).toBeUndefined()
+    expect(presign).not.toHaveBeenCalled()
   })
 
   it('stores completed CSV jobs without leaking user identifiers into structured logs', async () => {

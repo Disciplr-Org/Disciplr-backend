@@ -104,13 +104,10 @@ Run all performance tests:
 npm test -- --testPathPattern=performance
 ```
 
-Run specific endpoint tests:
+Run the endpoint budget performance test (the only performance test file currently in `src/tests/performance/`):
 
 ```bash
-npm test -- src/tests/performance/vaults.perf.test.ts
-npm test -- src/tests/performance/transactions.perf.test.ts
-npm test -- src/tests/performance/analytics.perf.test.ts
-npm test -- src/tests/performance/queryPlans.test.ts
+npm test -- src/tests/performance/endpointBudgets.perf.test.ts
 ```
 
 ### In CI
@@ -356,8 +353,7 @@ Tests emit structured JSON logs for monitoring:
 
 ## Query Plan Regression Benchmarks
 
-`src/tests/performance/queryPlans.test.ts` runs EXPLAIN-based checks against a
-bounded seeded dataset:
+> **Note:** No standalone query-plan regression test file currently exists under `src/tests/performance/` (only `src/tests/performance/endpointBudgets.perf.test.ts` is present). The section below documents the intended EXPLAIN-based benchmark design against a bounded seeded dataset:
 
 | Dataset | Size |
 | --- | ---: |
@@ -613,7 +609,7 @@ When adding performance tests:
 
 ## Cache Read Benchmark
 
-`src/tests/performance/cacheReads.perf.test.ts` benchmarks the cache-aside
+> **Note:** No standalone cache-read performance benchmark currently exists under `src/tests/performance/` (cache unit tests live in `src/tests/cache.test.ts`). The section below documents the target budgets for the cache-aside
 layer that fronts hot vault and analytics reads. It uses the in-memory LRU
 cache (no Redis) for fully deterministic measurement. See [cache architecture
 and invalidation patterns](cache.md) for background on the namespacing
@@ -684,8 +680,8 @@ practice.
 ## Issue #754: Database Index and Query-Plan Audit for Hot Org-Scoped List Endpoints
 
 **Audit Date**: July 27, 2026  
-**Migration**: `20260727123000_add_org_scoped_list_indexes.cjs`  
-**Test File**: `src/tests/performance/orgListPlans.perf.test.ts`
+**Migration**: `db/migrations/20260727123000_add_org_scoped_list_indexes.cjs`  
+**Test Status**: No standalone org-list query-plan test file currently exists under `src/tests/performance/`
 
 ### Audit Scope
 
@@ -731,9 +727,7 @@ The audit examined hot org-scoped list endpoints to ensure every paginated query
 
 ### EXPLAIN-Based Regression Test
 
-**Test File**: `src/tests/performance/orgListPlans.perf.test.ts`
-
-The test verifies:
+> **Note:** No standalone org-list query-plan regression test file currently exists under `src/tests/performance/`. The intended verification criteria are:
 1. **No Sequential Scans**: Each hot query uses an index scan, not seq scan
 2. **Large Dataset**: 6,000 rows per table with skewed distribution (1:50 ratio)
 3. **Multiple Query Patterns**: Tests both ASC and DESC ordering
@@ -775,11 +769,6 @@ The migration:
    - After: Index `(organization_id, active, created_at)` covers base filter and sort
 
 #### Query Plan Verification:
-
-Run the regression test:
-```bash
-npm test -- src/tests/performance/orgListPlans.perf.test.ts
-```
 
 Check index usage manually:
 ```sql

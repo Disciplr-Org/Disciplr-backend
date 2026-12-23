@@ -29,6 +29,7 @@ export interface Vault {
 export interface TransitionResult {
   success: boolean;
   error?: string;
+  createdAt?: string;
 }
 
 // The deployed API and this module share one transition table; re-exporting the
@@ -229,7 +230,7 @@ export const disputeVault = (
     return { success: false, error: `Cannot dispute vault in status '${vault.status}'` };
   }
   vault.status = 'disputed';
-  return { success: true };
+  return { success: true, createdAt: vault.createdAt };
 };
 
 type DisputeResolution = 'active' | 'completed' | 'failed';
@@ -260,5 +261,5 @@ export const resolveDispute = (
     return { success: false, error: `Invalid dispute resolution target: '${target}'` };
   }
   vault.status = target;
-  return { success: true };
+  return { success: true, createdAt: vault.createdAt };
 };

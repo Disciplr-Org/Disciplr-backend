@@ -3,13 +3,14 @@
  *
  * These tests require a live PostgreSQL instance with the pgvector extension
  * installed.  When pgvector is unavailable (e.g. in CI without a pg service,
- * or when DATABASE_URL is not set) the suite is skipped automatically so it
- * never blocks a build.
+ * or when TEST_DATABASE_URL is not set) the suite is skipped automatically so
+ * it never blocks a build.
  *
  * To run locally:
- *   DATABASE_URL=postgres://... npm test -- milestoneEmbeddings
+ *   TEST_DATABASE_URL=postgres://... npm test -- milestoneEmbeddings
  */
 
+import './helpers/useTestDatabaseUrl.js'
 import knex, { Knex } from 'knex'
 import { MilestoneRepository } from '../repositories/milestoneRepository.js'
 
@@ -30,54 +31,71 @@ function makeVector(seed: number, dims = 768): number[] {
   return v.map((x) => x / norm)
 }
 
-const MILESTONE_IDS = ['m-001', 'm-002', 'm-003', 'm-004', 'm-005']
+const MILESTONE_IDS = [
+  '00000000-0000-4000-8000-000000000001',
+  '00000000-0000-4000-8000-000000000002',
+  '00000000-0000-4000-8000-000000000003',
+  '00000000-0000-4000-8000-000000000004',
+  '00000000-0000-4000-8000-000000000005',
+]
+const UNKNOWN_MILESTONE_ID = '00000000-0000-4000-8000-000000000099'
 
 // ---------------------------------------------------------------------------
 // Setup
 // ---------------------------------------------------------------------------
 
-let db: Knex
-let repo: MilestoneRepository
+let db: Knex | undefined
+let repo!: MilestoneRepository
 let pgvectorAvailable = false
 
-beforeAll(async () => {
-  if (!process.env.DATABASE_URL) {
-    return // will be skipped below
-  }
-
-  db = knex({
+if (process.env.DATABASE_URL) {
+  const candidate = knex({
     client: 'pg',
     connection: process.env.DATABASE_URL,
     acquireConnectionTimeout: 5000,
   })
 
   try {
-    // Check whether the vector extension exists.
-    const result = await db.raw(
+    // Try to enable pgvector; this throws when the extension is not installed
+    // on the server (e.g. plain postgres:16).
+    await candidate.raw('CREATE EXTENSION IF NOT EXISTS vector')
+    const result = await candidate.raw(
       `SELECT 1 FROM pg_extension WHERE extname = 'vector'`,
     )
     pgvectorAvailable = result.rows.length > 0
   } catch {
     pgvectorAvailable = false
-    return
   }
 
-  if (!pgvectorAvailable) return
+  if (pgvectorAvailable) {
+    try {
+      // Ensure the table exists for tests (mirrors the migrations).
+      await candidate.schema.createTableIfNotExists('milestone_embeddings', (t) => {
+        t.uuid('milestone_id').primary()
+        t.specificType('embedding', 'vector(768)').notNullable()
+        t.string('model_version', 128).notNullable().defaultTo('legacy-unversioned')
+        t.timestamp('created_at', { useTz: true }).notNullable().defaultTo(candidate.fn.now())
+        t.timestamp('updated_at', { useTz: true }).notNullable().defaultTo(candidate.fn.now())
+      })
+      if (!(await candidate.schema.hasColumn('milestone_embeddings', 'model_version'))) {
+        await candidate.schema.alterTable('milestone_embeddings', (t) => {
+          t.string('model_version', 128).notNullable().defaultTo('legacy-unversioned')
+        })
+      }
 
-  // Ensure the table exists for tests (mirrors the migration).
-  await db.raw('CREATE EXTENSION IF NOT EXISTS vector')
-  await db.schema.createTableIfNotExists('milestone_embeddings', (t) => {
-    t.uuid('milestone_id').primary()
-    t.specificType('embedding', 'vector(768)').notNullable()
-    t.timestamp('created_at', { useTz: true }).notNullable().defaultTo(db.fn.now())
-    t.timestamp('updated_at', { useTz: true }).notNullable().defaultTo(db.fn.now())
-  })
+      repo = new MilestoneRepository(candidate)
 
-  repo = new MilestoneRepository(db)
-
-  // Clean up any leftover rows from a previous run.
-  await db('milestone_embeddings').whereIn('milestone_id', MILESTONE_IDS).delete()
-})
+      // Clean up any leftover rows from a previous run.
+      await candidate('milestone_embeddings').whereIn('milestone_id', MILESTONE_IDS).delete()
+      db = candidate
+    } catch (error) {
+      await candidate.destroy()
+      throw error
+    }
+  } else {
+    await candidate.destroy()
+  }
+}
 
 afterAll(async () => {
   if (db) {
@@ -89,13 +107,7 @@ afterAll(async () => {
 })
 
 // Utility: skip individual tests when pgvector is not available.
-function itWhenPgvector(name: string, fn: () => Promise<void>) {
-  if (!process.env.DATABASE_URL || !pgvectorAvailable) {
-    it.skip(name, fn)
-  } else {
-    it(name, fn)
-  }
-}
+const itWhenPgvector = pgvectorAvailable ? it : it.skip
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -103,25 +115,25 @@ function itWhenPgvector(name: string, fn: () => Promise<void>) {
 
 describe('MilestoneRepository – pgvector', () => {
   itWhenPgvector('upsertEmbedding inserts a new record', async () => {
-    await repo.upsertEmbedding('m-001', makeVector(1))
-    const row = await repo.findEmbedding('m-001')
+    await repo.upsertEmbedding(MILESTONE_IDS[0], makeVector(1))
+    const row = await repo.findEmbedding(MILESTONE_IDS[0])
     expect(row).not.toBeNull()
-    expect(row!.milestone_id).toBe('m-001')
+    expect(row!.milestone_id).toBe(MILESTONE_IDS[0])
     expect(row!.embedding).toHaveLength(768)
   })
 
   itWhenPgvector('upsertEmbedding overwrites an existing record', async () => {
     const v1 = makeVector(1)
     const v2 = makeVector(99)
-    await repo.upsertEmbedding('m-001', v1)
-    await repo.upsertEmbedding('m-001', v2)
-    const row = await repo.findEmbedding('m-001')
+    await repo.upsertEmbedding(MILESTONE_IDS[0], v1)
+    await repo.upsertEmbedding(MILESTONE_IDS[0], v2)
+    const row = await repo.findEmbedding(MILESTONE_IDS[0])
     // After upsert the first dimension should match v2, not v1.
     expect(row!.embedding[0]).toBeCloseTo(v2[0], 5)
   })
 
   itWhenPgvector('nearestNeighbors returns empty array when milestone has no embedding', async () => {
-    const results = await repo.nearestNeighbors('does-not-exist')
+    const results = await repo.nearestNeighbors(UNKNOWN_MILESTONE_ID)
     expect(results).toEqual([])
   })
 
@@ -131,9 +143,9 @@ describe('MilestoneRepository – pgvector', () => {
       await repo.upsertEmbedding(MILESTONE_IDS[i], makeVector(i + 1))
     }
 
-    const results = await repo.nearestNeighbors('m-001', 10)
+    const results = await repo.nearestNeighbors(MILESTONE_IDS[0], 10)
     const ids = results.map((r) => r.milestone_id)
-    expect(ids).not.toContain('m-001')
+    expect(ids).not.toContain(MILESTONE_IDS[0])
   })
 
   itWhenPgvector('nearestNeighbors respects the k limit', async () => {
@@ -141,7 +153,7 @@ describe('MilestoneRepository – pgvector', () => {
       await repo.upsertEmbedding(MILESTONE_IDS[i], makeVector(i + 1))
     }
 
-    const results = await repo.nearestNeighbors('m-001', 2)
+    const results = await repo.nearestNeighbors(MILESTONE_IDS[0], 2)
     expect(results.length).toBeLessThanOrEqual(2)
   })
 
@@ -150,7 +162,7 @@ describe('MilestoneRepository – pgvector', () => {
       await repo.upsertEmbedding(MILESTONE_IDS[i], makeVector(i + 1))
     }
 
-    const results = await repo.nearestNeighbors('m-001', 4)
+    const results = await repo.nearestNeighbors(MILESTONE_IDS[0], 4)
     for (let i = 1; i < results.length; i++) {
       expect(results[i].distance).toBeGreaterThanOrEqual(results[i - 1].distance)
     }
@@ -161,7 +173,7 @@ describe('MilestoneRepository – pgvector', () => {
       await repo.upsertEmbedding(MILESTONE_IDS[i], makeVector(i + 1))
     }
 
-    const results = await repo.nearestNeighbors('m-001', 5)
+    const results = await repo.nearestNeighbors(MILESTONE_IDS[0], 5)
     for (const r of results) {
       expect(r.distance).toBeGreaterThanOrEqual(0)
       expect(r.distance).toBeLessThanOrEqual(2)
@@ -170,23 +182,23 @@ describe('MilestoneRepository – pgvector', () => {
 
   itWhenPgvector('identical vectors have distance ≈ 0', async () => {
     const v = makeVector(42)
-    await repo.upsertEmbedding('m-001', v)
-    await repo.upsertEmbedding('m-002', v)
+    await repo.upsertEmbedding(MILESTONE_IDS[0], v)
+    await repo.upsertEmbedding(MILESTONE_IDS[1], v)
 
-    const results = await repo.nearestNeighbors('m-001', 1)
-    expect(results[0].milestone_id).toBe('m-002')
+    const results = await repo.nearestNeighbors(MILESTONE_IDS[0], 1)
+    expect(results[0].milestone_id).toBe(MILESTONE_IDS[1])
     expect(results[0].distance).toBeCloseTo(0, 4)
   })
 
   itWhenPgvector('deleteEmbedding removes the record', async () => {
-    await repo.upsertEmbedding('m-001', makeVector(1))
-    await repo.deleteEmbedding('m-001')
-    const row = await repo.findEmbedding('m-001')
+    await repo.upsertEmbedding(MILESTONE_IDS[0], makeVector(1))
+    await repo.deleteEmbedding(MILESTONE_IDS[0])
+    const row = await repo.findEmbedding(MILESTONE_IDS[0])
     expect(row).toBeNull()
   })
 
   itWhenPgvector('findEmbedding returns null for unknown milestone', async () => {
-    const row = await repo.findEmbedding('non-existent-id')
+    const row = await repo.findEmbedding(UNKNOWN_MILESTONE_ID)
     expect(row).toBeNull()
   })
 })

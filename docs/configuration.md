@@ -2,6 +2,8 @@
 
 This document provides a complete reference for all environment variables consumed by **disciplr-backend**. Every variable listed here is validated in [`src/config/env.ts`](../src/config/env.ts).
 
+> **See also:** [`.env.example`](../.env.example) — a grouped, commented copy-paste reference for these variables plus feature modules (`docs/webhooks.md`, `docs/exports.md`, `docs/observability.md`) with their defaults and security warnings.
+
 ## Table of Contents
 
 1. [Minimum Configuration to Boot](#minimum-configuration-to-boot)
@@ -1349,7 +1351,7 @@ ls -la .env
 npm run validate:env
 
 # Verify every variable in src/config/env.ts is documented in .env.example
-npm run check:env-example
+npm run check:env
 
 # Run script unit tests (including the .env.example check)
 npm run test:scripts

@@ -1007,6 +1007,170 @@ components:
         - createdAt
         - sizeBytes
         - downloadUrl
+    OrgMember:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        organization_id:
+          type: string
+        team_id:
+          type:
+            - string
+            - "null"
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          description: Organization role
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - user_id
+        - organization_id
+        - role
+    AddOrgMemberRequest:
+      type: object
+      properties:
+        userId:
+          type: string
+          minLength: 1
+          description: User to add to the organization
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          default: member
+          description: Role to assign; defaults to `member` when omitted or invalid
+      required:
+        - userId
+    ChangeOrgMemberRoleRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          description: New role for the member
+      required:
+        - role
+    TransferOrgOwnershipRequest:
+      type: object
+      properties:
+        newOwnerId:
+          type: string
+          minLength: 1
+          description: Existing member to promote to owner
+      required:
+        - newOwnerId
+    CreateOrgInvitationRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          description: Invitee email address
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          default: member
+          description: Role stored on the invitation; defaults to `member`
+      required:
+        - email
+    AcceptOrgInvitationRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: Raw one-time invitation token
+        userId:
+          type: string
+          minLength: 1
+          description: User accepting the invitation
+      required:
+        - token
+        - userId
+    OrgMemberMutationResponse:
+      type: object
+      properties:
+        orgId:
+          type: string
+        userId:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+      required:
+        - orgId
+        - userId
+        - role
+    OrgInvitationResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+        expiresAt:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: Raw one-time token; returned only on create/resend
+      required:
+        - id
+        - orgId
+        - email
+        - role
+        - expiresAt
+        - token
+    OrgInvitationRevokedResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        email:
+          type: string
+        revokedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - id
+        - orgId
+        - email
+        - revokedAt
     ApiKeyMetadata:
       type: object
       properties:
@@ -1060,6 +1224,548 @@ components:
         - scopes
         - createdAt
         - revokedAt
+    PrepareConfirmationRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - horizon.cursor.reset
+            - embeddings.force_resync
+            - user.hard_delete
+            - user.soft_delete
+          description: "Destructive action being authorized. Actions listed in
+            DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+            different admin to approve."
+          example: user.hard_delete
+        scope:
+          type: string
+          description: Optional resource identifier (for example a target user id) stored
+            for the audit trail
+          example: user-123
+      required:
+        - action
+    PrepareConfirmationResponse:
+      type: object
+      properties:
+        tokenId:
+          type: string
+          format: uuid
+          description: Confirmation token id; pass it in x-confirmation-token (or
+            confirmationToken in the body) to the guarded route
+        action:
+          type: string
+          enum:
+            - horizon.cursor.reset
+            - embeddings.force_resync
+            - user.hard_delete
+            - user.soft_delete
+          description: "Destructive action being authorized. Actions listed in
+            DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+            different admin to approve."
+          example: user.hard_delete
+        scope:
+          type:
+            - string
+            - "null"
+        expiresAt:
+          type: string
+          format: date-time
+          description: Expiry timestamp. Tokens live 5 minutes for single-control actions
+            and 15 minutes for dual-control actions.
+        dualControlRequired:
+          type: boolean
+          description: When true, a different admin must approve the token before it can
+            be consumed.
+        approveUrl:
+          type: string
+          description: Present only when dualControlRequired is true; route to approve the
+            token.
+          example: /api/admin/confirm/approve/00000000-0000-0000-0000-000000000000
+      required:
+        - tokenId
+        - action
+        - scope
+        - expiresAt
+        - dualControlRequired
+    ApproveConfirmationResponse:
+      type: object
+      properties:
+        tokenId:
+          type: string
+        action:
+          type: string
+        approvedBy:
+          type: string
+          description: Admin user id that approved the token (different from the preparer)
+        approvedAt:
+          type: string
+          format: date-time
+      required:
+        - tokenId
+        - action
+        - approvedBy
+        - approvedAt
+    AdminSecurityErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: self_approval_not_allowed
+        validActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - horizon.cursor.reset
+              - embeddings.force_resync
+              - user.hard_delete
+              - user.soft_delete
+            description: "Destructive action being authorized. Actions listed in
+              DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+              different admin to approve."
+            example: user.hard_delete
+          description: Returned on prepare validation errors
+      required:
+        - error
+    ImpersonationResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+          description: Short-lived impersonation access token
+        expiresAt:
+          type: string
+          format: date-time
+        userId:
+          type: string
+          description: Impersonated user id
+        role:
+          type: string
+          description: Role of the impersonated user
+          example: USER
+      required:
+        - accessToken
+        - expiresAt
+        - userId
+        - role
+    AuditLogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        actor_user_id:
+          type: string
+        organization_id:
+          type:
+            - string
+            - "null"
+        chain_seq:
+          anyOf:
+            - type: string
+            - type: number
+        action:
+          type: string
+        target_type:
+          type: string
+        target_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: {}
+        created_at:
+          type: string
+          format: date-time
+        prev_hash:
+          type:
+            - string
+            - "null"
+        row_hash:
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - actor_user_id
+        - action
+        - target_type
+        - target_id
+        - metadata
+        - created_at
+    AuditLogIntegrityFailure:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Audit log row id where the chain broke
+        index:
+          type: integer
+          description: Zero-based position of the row in chain order
+        reason:
+          type: string
+          enum:
+            - missing_hash
+            - prev_hash_mismatch
+            - row_hash_mismatch
+            - fork_detected
+        expected:
+          type: string
+          description: Expected hash value when applicable
+        actual:
+          type:
+            - string
+            - "null"
+          description: Observed hash value when applicable
+      required:
+        - id
+        - index
+        - reason
+    AuditLogVerificationResult:
+      type: object
+      properties:
+        organization_id:
+          type:
+            - string
+            - "null"
+          description: Organization chain that was verified, or null for the legacy
+            null-organization chain
+        verified:
+          type: boolean
+          description: True when the whole chain is intact
+        checked_count:
+          type: integer
+        head_hash:
+          type: string
+          description: Row hash of the first row, or the genesis hash when empty
+        tail_hash:
+          type: string
+          description: Row hash of the last row, or the genesis hash when empty
+        failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogIntegrityFailure"
+          description: Integrity failures in chain order; the first entry is the first
+            broken row
+      required:
+        - organization_id
+        - verified
+        - checked_count
+        - head_hash
+        - tail_hash
+        - failures
+    AuditLogExport:
+      type: object
+      properties:
+        organization_id:
+          type: string
+        exported_at:
+          type: string
+          format: date-time
+        chain:
+          $ref: "#/components/schemas/AuditLogVerificationResult"
+        audit_logs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogEntry"
+          description: Organization-scoped audit rows, redacted with the shared privacy
+            redactor
+        proof:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              prev_hash:
+                type:
+                  - string
+                  - "null"
+              row_hash:
+                type:
+                  - string
+                  - "null"
+            required:
+              - id
+              - prev_hash
+              - row_hash
+      required:
+        - organization_id
+        - exported_at
+        - chain
+        - audit_logs
+        - proof
+    AuditLogVerifyRequest:
+      type: object
+      properties:
+        organization_id:
+          type: string
+          description: Organization chain to verify; omit to verify the legacy
+            null-organization chain
+    WebhookSubscription:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+            - vault.completed
+        active:
+          type: boolean
+        orgId:
+          type: string
+          example: org_123
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+      required:
+        - id
+        - url
+        - events
+        - active
+        - createdAt
+    CreateWebhookRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+        active:
+          type: boolean
+      required:
+        - url
+        - events
+    CreateWebhookResponse:
+      type: object
+      properties:
+        secret:
+          type: string
+          description: HMAC-SHA256 signing secret. Returned once at creation; store it
+            securely — it cannot be retrieved later.
+          example: sec_1234567890abcdef
+        subscription:
+          $ref: "#/components/schemas/WebhookSubscription"
+      required:
+        - secret
+        - subscription
+    WebhookDeadLetter:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        subscriber_id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174001
+        event_id:
+          type: string
+          example: evt_123
+        event_type:
+          type: string
+          example: vault.failed
+        payload:
+          type:
+            - object
+            - "null"
+          additionalProperties: {}
+          example:
+            vaultId: vault_1
+        last_error:
+          type:
+            - string
+            - "null"
+          example: Connection timeout
+        attempts:
+          type: integer
+          example: 3
+        failed_at:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        replayed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: null
+      required:
+        - id
+        - subscriber_id
+        - event_id
+        - event_type
+        - payload
+        - last_error
+        - attempts
+        - failed_at
+        - replayed_at
+    FieldPolicy:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - default
+            - allowlist
+            - denylist
+          example: allowlist
+        fields:
+          type: array
+          items:
+            type: string
+          example:
+            - vaultId
+            - amount
+        stripPii:
+          type: boolean
+          example: true
+      required:
+        - mode
+        - fields
+        - stripPii
+    AdminWebhookSubscriber:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        organization_id:
+          type: string
+          example: org_123
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        rotated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: null
+      required:
+        - id
+        - organization_id
+        - url
+        - events
+        - active
+        - created_at
+        - rotated_at
+    EgressAllowlistEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        organizationId:
+          type: string
+          example: org_123
+        host:
+          type: string
+          example: api.partner.com
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+      required:
+        - id
+        - organizationId
+        - host
+        - createdAt
+    SubscriberDeliveryStats:
+      type: object
+      properties:
+        subscriber_id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        window:
+          type: string
+          example: 24h
+        window_start:
+          type: string
+          format: date-time
+          example: 2026-06-01T10:00:00Z
+        window_end:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        attempt_count:
+          type: integer
+          example: 50
+        success_count:
+          type: integer
+          example: 48
+        failure_count:
+          type: integer
+          example: 2
+        success_rate:
+          type: number
+          example: 0.96
+        p50_latency_ms:
+          type:
+            - number
+            - "null"
+          example: 30
+        p95_latency_ms:
+          type:
+            - number
+            - "null"
+          example: 110
+        last_failure_reason:
+          type:
+            - string
+            - "null"
+          example: 503 Service Unavailable
+        breaker_state:
+          type:
+            - string
+            - "null"
+          example: CLOSED
+      required:
+        - subscriber_id
+        - window
+        - window_start
+        - window_end
+        - attempt_count
+        - success_count
+        - failure_count
+        - success_rate
+        - p50_latency_ms
+        - p95_latency_ms
+        - last_failure_reason
+        - breaker_state
   parameters: {}
 paths:
   /api/health:
@@ -1159,6 +1865,365 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/auth/refresh:
+    post:
+      operationId: refreshAuthToken
+      summary: Rotate a refresh token
+      description: Exchanges a valid refresh token for a new access/refresh token
+        pair. Presenting a reused or revoked refresh token triggers
+        refresh-token family revocation and returns 401.
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+              required:
+                - refreshToken
+      responses:
+        "200":
+          description: Token pair rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken:
+                    type: string
+                  refreshToken:
+                    type: string
+                required:
+                  - accessToken
+                  - refreshToken
+        "400":
+          description: Request validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Invalid, expired, reused, or revoked refresh token; the whole
+            refresh-token family is revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Request rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Database operation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/logout:
+    post:
+      operationId: logoutAuthSession
+      summary: Log out the current session
+      description: Revokes the current access-token session and, when a refreshToken
+        is supplied, its refresh-token family. Repeating the request is safe.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+      responses:
+        "200":
+          description: Successfully logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+        "400":
+          description: Request validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/logout-all:
+    post:
+      operationId: logoutAllAuthSessions
+      summary: Log out all sessions for the current user
+      description: Revokes every access-token session and refresh token owned by the
+        authenticated user.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Successfully logged out from all devices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/webauthn/challenge:
+    post:
+      operationId: createWebAuthnStepUpChallenge
+      summary: Issue a WebAuthn step-up challenge
+      description: Issues a single-use UUID nonce for step-up authentication. Submit
+        it with a WebAuthn assertion to receive an X-Step-Up-Session-Id for
+        step-up-protected routes.
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Step-up challenge issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nonce:
+                    type: string
+                    format: uuid
+                  expiresAt:
+                    type: integer
+                    description: Challenge expiry as epoch milliseconds
+                  ttlSeconds:
+                    type: integer
+                  challenge:
+                    type: string
+                    enum:
+                      - webauthn-step-up
+                required:
+                  - nonce
+                  - expiresAt
+                  - ttlSeconds
+                  - challenge
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/webauthn/assert:
+    post:
+      operationId: verifyWebAuthnStepUpAssertion
+      summary: Verify a WebAuthn step-up assertion
+      description: "Validates the assertion against webauthnAssertSchema: `nonce` must
+        be a UUID; `credentialId` must be 16–1024 characters matching
+        `^[A-Za-z0-9_-]+$`; `publicKey` must be 1–8192 characters."
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nonce:
+                  type: string
+                  format: uuid
+                credentialId:
+                  type: string
+                  minLength: 16
+                  maxLength: 1024
+                  pattern: ^[A-Za-z0-9_-]+$
+                publicKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+              required:
+                - nonce
+                - credentialId
+                - publicKey
+      responses:
+        "200":
+          description: Assertion accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - success
+        "400":
+          description: Missing WebAuthn assertion data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing bearer token or invalid/expired step-up assertion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/auth/users/{id}/role:
+    post:
+      operationId: updateUserRoleWithStepUp
+      summary: Change another user’s role (admin only, step-up required)
+      description: "Admin-only. Requires a valid step-up session via the
+        `X-Step-Up-Session-Id` header (or `stepUpSessionId` in the JSON body).
+        Only changes are audited; requesting the role the user already has is a
+        no-op that returns 200 with `idempotent: true` and `auditLogId: null`."
+      tags:
+        - Auth
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Target user id (must not be the caller)
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: "Step-up session id from POST /api/auth/webauthn/assert. Read by
+            requireStepUp; may alternatively be supplied as `stepUpSessionId` in
+            the JSON body. Missing or invalid step-up returns 401 with
+            `stepUpRequired: true`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  type: string
+                  enum:
+                    - USER
+                    - VERIFIER
+                    - ADMIN
+              required:
+                - role
+      responses:
+        "200":
+          description: "Role updated, or unchanged no-op (`idempotent: true`, `auditLogId:
+            null`)"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      role:
+                        type: string
+                        enum:
+                          - USER
+                          - VERIFIER
+                          - ADMIN
+                      lastLoginAt:
+                        type:
+                          - string
+                          - "null"
+                    required:
+                      - id
+                      - role
+                      - lastLoginAt
+                  auditLogId:
+                    type:
+                      - string
+                      - "null"
+                  idempotent:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - user
+                  - auditLogId
+        "400":
+          description: Invalid id or role, attempt to change own role, or concurrent role
+            modification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Missing/invalid bearer token or step-up authentication required
+            (`stepUpRequired: true`)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                      challenge:
+                        type: string
+                      stepUpRequired:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - error
+                      - challenge
+                      - stepUpRequired
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Target user not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/vaults:
     get:
       summary: List vaults
@@ -1225,6 +2290,558 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/vaults/{id}:
+    get:
+      operationId: getVaultById
+      summary: Get a vault by ID
+      description: Returns the vault and an ETag header. Send the ETag back in
+        If-None-Match to receive 304 when unchanged. Returns 404 when the caller
+        cannot read the vault.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: ETag previously returned by GET /api/vaults/{id}; a matching value
+            returns 304.
+      responses:
+        "200":
+          description: Vault details
+          headers:
+            ETag:
+              description: Opaque validator for the current vault state.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vault"
+        "304":
+          description: Not modified; the If-None-Match validator matches the current ETag
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found or not readable by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to fetch vault
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+    patch:
+      operationId: updateVaultById
+      summary: Update a vault with optimistic locking
+      description: Requires the current revision in X-Vault-Revision. Returns 409 when
+        the revision is stale.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+        - name: X-Vault-Revision
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Current vault revision used for optimistic concurrency control.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount:
+                  type: string
+                startDate:
+                  type: string
+                  format: date-time
+                endDate:
+                  type: string
+                  format: date-time
+                verifier:
+                  type: string
+                successDestination:
+                  type: string
+                failureDestination:
+                  type: string
+                creator:
+                  type: string
+                status:
+                  type: string
+                  enum:
+                    - draft
+                    - active
+                    - completed
+                    - failed
+                    - cancelled
+                    - disputed
+      responses:
+        "200":
+          description: Vault updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vault"
+        "400":
+          description: Missing X-Vault-Revision header, invalid vault id or invalid update
+            payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Vault update conflict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to update vault
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/{id}/timeline:
+    get:
+      operationId: getVaultTimeline
+      summary: Get the audit and transaction timeline for a vault
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault timeline
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  timeline:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        timestamp:
+                          type: string
+                          format: date-time
+                        data:
+                          type: object
+                          additionalProperties: {}
+                      required:
+                        - timestamp
+                        - data
+                required:
+                  - timeline
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found or not readable by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{id}/cancel:
+    post:
+      operationId: cancelVault
+      summary: Cancel a draft or active vault
+      description: Only the vault creator or an admin can cancel. Cancelling an
+        already cancelled vault is idempotent.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                  idempotent:
+                    type: boolean
+                  vault:
+                    $ref: "#/components/schemas/Vault"
+                required:
+                  - message
+                  - id
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/vaults/{id}/dispute:
+    post:
+      operationId: disputeVault
+      summary: Place an active vault into disputed state
+      description: Admin-only. Blocks slash and claim until the dispute is resolved.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      responses:
+        "200":
+          description: Vault placed into disputed state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                  - message
+                  - id
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Vault cannot be disputed in its current state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/{id}/resolve-dispute:
+    post:
+      operationId: resolveVaultDispute
+      summary: Resolve a disputed vault
+      description: Admin-only. Transitions a disputed vault to the requested target status.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Vault identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target:
+                  type: string
+                  enum:
+                    - active
+                    - completed
+                    - failed
+              required:
+                - target
+      responses:
+        "200":
+          description: Vault dispute resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                      - active
+                      - completed
+                      - failed
+                required:
+                  - message
+                  - id
+                  - status
+        "400":
+          description: Invalid target or invalid vault id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Vault not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Vault is not in disputed state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/vaults/user/{address}:
+    get:
+      operationId: getUserVaults
+      summary: List a user's vaults
+      description: Admin-only or self-only. The address must be a valid Stellar G or M
+        public key; non-self callers receive 403.
+      tags:
+        - Vaults
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: address
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Stellar G or M public key of the user
+      responses:
+        "200":
+          description: Vaults belonging to the user
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Vault"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Caller is not the user and not an admin
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to fetch user vaults
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/vaults/{vaultId}/milestones:
     post:
       operationId: createMilestone
@@ -4806,6 +6423,1081 @@ paths:
                     example: Internal server error
                 required:
                   - error
+  /api/organizations/{orgId}/members:
+    get:
+      operationId: listOrgMembers
+      summary: List organization members
+      description: Requires an authenticated caller with org role owner, admin or
+        member (requireOrgAccess('owner', 'admin', 'member')). Also mounted
+        under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs`
+        prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Paginated organization membership roster
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OrgMember"
+                  pagination:
+                    type: object
+                    properties:
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                      total:
+                        type: integer
+                      totalPages:
+                        type: integer
+                    required:
+                      - page
+                      - pageSize
+                      - total
+                      - totalPages
+                required:
+                  - members
+                  - pagination
+        "400":
+          description: Invalid page or pageSize
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Caller is not a member of the organization
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to list members
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+    post:
+      operationId: addOrgMember
+      summary: Add an organization member
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Also mounted under the
+        `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddOrgMemberRequest"
+      responses:
+        "201":
+          description: Member added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: userId is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: user is already a member or membership could not be
+            created"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/members/{userId}:
+    delete:
+      operationId: removeOrgMember
+      summary: Remove an organization member
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Removing the last admin/owner is
+        rejected. Also mounted under the `/api/orgs`, `/api/v1/organizations`
+        and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: user_123
+          description: User identifier of the member
+      responses:
+        "200":
+          description: Member removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Member removed.
+                  orgId:
+                    type: string
+                  userId:
+                    type: string
+                required:
+                  - message
+                  - orgId
+                  - userId
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization or membership not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: LastAdminError — cannot remove the last admin/owner of
+            the organization"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: "Unprocessable: LastAdminError or last-owner protection (current
+            router mapping)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/members/{userId}/role:
+    patch:
+      operationId: changeOrgMemberRole
+      summary: Change an organization member role
+      description: Requires an authenticated caller with org role owner
+        (requireOrgAccess('owner')). Demoting the last owner or last admin is
+        rejected. Also mounted under the `/api/orgs`, `/api/v1/organizations`
+        and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: user_123
+          description: User identifier of the member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeOrgMemberRoleRequest"
+      responses:
+        "200":
+          description: Member role updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: "role must be one of: owner, admin, member"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization or membership not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: LastAdminError — cannot demote the last admin/owner of
+            the organization"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: "Unprocessable: LastAdminError or last-owner protection (current
+            router mapping)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/transfer-ownership:
+    post:
+      operationId: transferOrgOwnership
+      summary: Transfer organization ownership
+      description: Requires an authenticated caller with org role owner
+        (requireOrgAccess('owner')). Promotes the target member to owner and
+        demotes the caller to admin. Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferOrgOwnershipRequest"
+      responses:
+        "200":
+          description: Ownership transferred
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Ownership transferred.
+                  orgId:
+                    type: string
+                  newOwnerId:
+                    type: string
+                required:
+                  - message
+                  - orgId
+                  - newOwnerId
+        "400":
+          description: newOwnerId is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: Caller is not an owner or target user is not a member of the
+            organization
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations:
+    post:
+      operationId: createOrgInvitation
+      summary: Create an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Issues a one-time token valid for
+        7 days; the raw token is returned only here and on resend. Also mounted
+        under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs`
+        prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrgInvitationRequest"
+      responses:
+        "201":
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationResponse"
+        "400":
+          description: A valid email is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to create invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/{id}/resend:
+    post:
+      operationId: resendOrgInvitation
+      summary: Resend an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Issues a fresh token and expiry
+        for a pending invitation; accepted invitations cannot be resent. Also
+        mounted under the `/api/orgs`, `/api/v1/organizations` and
+        `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: inv_123
+          description: Invitation identifier
+      responses:
+        "200":
+          description: Invitation resent with a fresh token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Invitation not found (InvitationNotFoundError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Accepted invitation cannot be resent (InvitationAcceptedError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to resend invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/{id}:
+    delete:
+      operationId: revokeOrgInvitation
+      summary: Revoke an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Revokes a pending invitation;
+        accepted invitations are immutable. Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: inv_123
+          description: Invitation identifier
+      responses:
+        "200":
+          description: Invitation revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationRevokedResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Invitation not found (InvitationNotFoundError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Accepted invitation cannot be revoked (InvitationAcceptedError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to revoke invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/accept:
+    post:
+      operationId: acceptOrgInvitation
+      summary: Accept an organization invitation
+      description: Accepts an invitation using the raw token and userId in the body;
+        the role is taken from the stored invitation. No
+        requireOrgAccess/requireOrgRole check is applied by the router
+        (token-based acceptance). Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptOrgInvitationRequest"
+      responses:
+        "200":
+          description: Invitation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: token and userId are required, or invitation token is invalid or
+            expired
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Forbidden — no org-role requirement is enforced on this route
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Invitation already accepted or membership already exists
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
   /api/api-keys:
     get:
       tags:
@@ -5778,6 +8470,444 @@ paths:
                     type: string
                 required:
                   - error
+  /api/orgs/{orgId}/api-keys/usage:
+    get:
+      operationId: getOrgApiKeyUsageLegacy
+      summary: Get API key usage for an organization
+      tags:
+        - API Keys
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: orgId
+          in: path
+      responses:
+        "200":
+          description: API key usage metrics for the organization
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usage:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        scopes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - read:analytics
+                              - read:vaults
+                              - write:analytics
+                              - write:vaults
+                        createdAt:
+                          type: string
+                          format: date-time
+                        revokedAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        expiresAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        lastUsedAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        requestCount:
+                          type: integer
+                        lastIp:
+                          type:
+                            - string
+                            - "null"
+                      required:
+                        - id
+                        - label
+                        - scopes
+                        - createdAt
+                        - revokedAt
+                        - expiresAt
+                        - lastUsedAt
+                        - requestCount
+                        - lastIp
+                required:
+                  - usage
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not an organization owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/orgs/{orgId}/api-keys/usage:
+    get:
+      operationId: getOrgApiKeyUsage
+      summary: Get API key usage for an organization
+      tags:
+        - API Keys
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: orgId
+          in: path
+      responses:
+        "200":
+          description: API key usage metrics for the organization
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usage:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        scopes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - read:analytics
+                              - read:vaults
+                              - write:analytics
+                              - write:vaults
+                        createdAt:
+                          type: string
+                          format: date-time
+                        revokedAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        expiresAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        lastUsedAt:
+                          type:
+                            - string
+                            - "null"
+                          format: date-time
+                        requestCount:
+                          type: integer
+                        lastIp:
+                          type:
+                            - string
+                            - "null"
+                      required:
+                        - id
+                        - label
+                        - scopes
+                        - createdAt
+                        - revokedAt
+                        - expiresAt
+                        - lastUsedAt
+                        - requestCount
+                        - lastIp
+                required:
+                  - usage
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not an organization owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/vaults/{id}/replay-events:
+    post:
+      operationId: replayVaultEventsLegacy
+      summary: Replay webhook events for a vault
+      description: Requires JWT authentication and the ADMIN role. Requests are rate
+        limited.
+      tags:
+        - Admin
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                subscriber_id:
+                  type: string
+                limit:
+                  type: integer
+                offset:
+                  type: integer
+      responses:
+        "200":
+          description: Vault events replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                    enum:
+                      - true
+                  count:
+                    type: integer
+                  has_more:
+                    type: boolean
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                required:
+                  - replayed
+                  - count
+                  - has_more
+                  - limit
+                  - offset
+        "400":
+          description: Invalid replay parameters
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not an admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Request rate limit exceeded
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Vault event replay failed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/v1/admin/vaults/{id}/replay-events:
+    post:
+      operationId: replayVaultEvents
+      summary: Replay webhook events for a vault
+      description: Requires JWT authentication and the ADMIN role. Requests are rate
+        limited.
+      tags:
+        - Admin
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                subscriber_id:
+                  type: string
+                limit:
+                  type: integer
+                offset:
+                  type: integer
+      responses:
+        "200":
+          description: Vault events replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                    enum:
+                      - true
+                  count:
+                    type: integer
+                  has_more:
+                    type: boolean
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                required:
+                  - replayed
+                  - count
+                  - has_more
+                  - limit
+                  - offset
+        "400":
+          description: Invalid replay parameters
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Caller is not an admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Request rate limit exceeded
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Vault event replay failed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/oauth/token:
     post:
       operationId: exchangeApiKeyForOAuthToken
@@ -5954,4 +9084,1467 @@ paths:
                 required:
                   - error
                   - error_description
+  /api/admin/confirm/prepare:
+    post:
+      operationId: adminPrepareConfirmationToken
+      summary: Prepare a confirmation token for a destructive admin action
+      description: Step 1 of the two-step dual-control contract. Issues a short-lived,
+        action-scoped, user-bound token. Single-control tokens expire after 5
+        minutes; dual-control tokens expire after 15 minutes and are not usable
+        until a different admin approves them via `POST
+        /api/admin/confirm/approve/{tokenId}`. Tokens are single-use.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareConfirmationRequest"
+      responses:
+        "201":
+          description: Confirmation token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrepareConfirmationResponse"
+        "400":
+          description: Missing or invalid action
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/confirm/approve/{tokenId}:
+    post:
+      operationId: adminApproveConfirmationToken
+      summary: Approve a dual-control confirmation token
+      description: Step 2 of dual-control. A second admin, different from the admin
+        who prepared the token, approves it. Self-approval, double approval,
+        expired or already-used tokens, unknown tokens, and tokens for actions
+        that do not require dual control are rejected.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Confirmation token id returned by prepare
+      responses:
+        "200":
+          description: Token approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApproveConfirmationResponse"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Token not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "409":
+          description: Self-approval, double approval, expired/used token, or action does
+            not require approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/impersonate/{userId}:
+    post:
+      operationId: adminImpersonateUser
+      summary: Issue a short-lived impersonation token for a user
+      description: Requires admin authentication plus step-up verification. Supply the
+        step-up session id in the `X-Step-Up-Session-Id` header (or
+        `stepUpSessionId` in the JSON body). The endpoint mints an impersonation
+        access token, records the session, and writes an `impersonation.start`
+        audit log entry.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Target user to impersonate
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Step-up session id from the webauthn step-up flow (required unless
+            supplied as stepUpSessionId in the body)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stepUpSessionId:
+                  type: string
+                  description: Alternative to X-Step-Up-Session-Id header
+      responses:
+        "200":
+          description: Impersonation token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImpersonationResponse"
+        "401":
+          description: Missing/invalid bearer token or step-up verification failed
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                      challenge:
+                        type: string
+                      stepUpRequired:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - error
+                      - challenge
+                      - stepUpRequired
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Target user not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/audit-logs/organizations/{organizationId}/export:
+    get:
+      operationId: adminExportOrganizationAuditLogs
+      summary: Export an organization audit-log chain
+      description: "Returns the complete organization-scoped audit trail as a single
+        JSON document (`application/json`): redacted audit rows, a
+        chain-verification summary, and a proof array of `{ id, prev_hash,
+        row_hash }`. The export is not paginated and is not streamed."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organization identifier whose audit chain is targeted
+      responses:
+        "200":
+          description: Organization audit-log export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogExport"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to export audit logs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/audit-logs/organizations/{organizationId}/verify:
+    get:
+      operationId: adminVerifyOrganizationAuditLogChain
+      summary: Verify an organization audit-log hash chain
+      description: "Recomputes row hashes and previous-hash links for the organization
+        chain. Returns 200 with `verified: true` when intact, or 409 with the
+        same result shape and a non-empty `failures` list (first entry = first
+        broken row) when tampered."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organization identifier whose audit chain is targeted
+      responses:
+        "200":
+          description: Audit-log chain is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Audit-log chain verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "500":
+          description: Failed to verify audit log chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/audit-logs/verify:
+    post:
+      operationId: adminVerifyAuditLogChain
+      summary: Verify an audit-log hash chain
+      description: "Accepts an optional `organization_id` in the JSON body; when
+        omitted it verifies the legacy null-organization chain. Returns 200 with
+        `verified: true` or 409 with the same result shape and the list of
+        integrity failures."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditLogVerifyRequest"
+      responses:
+        "200":
+          description: Audit-log chain is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Audit-log chain verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "500":
+          description: Failed to verify audit log chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/webhooks:
+    post:
+      operationId: createWebhookSubscription
+      summary: Create a webhook subscription
+      description: Registers a new webhook endpoint for the organization. The returned
+        `secret` is a write-once signing secret — store it securely, it will not
+        be shown again.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWebhookRequest"
+      responses:
+        "201":
+          description: Webhook subscription created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateWebhookResponse"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: listWebhookSubscriptions
+      summary: List webhook subscriptions for an organization
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Webhook subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscriptions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - subscriptions
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/webhooks/{id}:
+    get:
+      operationId: getWebhookSubscription
+      summary: Get a webhook subscription
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Webhook subscription
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - subscription
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: deleteWebhookSubscription
+      summary: Delete a webhook subscription
+      description: Removes the subscription. Only subscriptions belonging to the
+        caller's organization can be deleted.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Subscription deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                required:
+                  - deleted
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/webhooks/{id}/rotate-secret:
+    post:
+      operationId: rotateWebhookSecret
+      summary: Rotate the signing secret for a webhook subscription
+      description: Generates a new HMAC-SHA256 signing secret. The old secret remains
+        valid during a grace window to allow in-flight deliveries to verify. The
+        returned `secret` is write-once — store it securely.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Signing secret rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret:
+                    type: string
+                    description: New signing secret. Write-once/sensitive — store securely.
+                  subscription:
+                    $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - secret
+                  - subscription
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/dead-letters:
+    get:
+      operationId: adminListWebhookDeadLetters
+      summary: List webhook dead-letter entries
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: subscriber_id
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Dead-letter list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhook_dead_letters:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WebhookDeadLetter"
+                  count:
+                    type: integer
+                  total:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  has_more:
+                    type: boolean
+                required:
+                  - webhook_dead_letters
+                  - count
+                  - total
+                  - limit
+                  - offset
+                  - has_more
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/dead-letters/{id}/replay:
+    post:
+      operationId: adminReplayWebhookDeadLetter
+      summary: Replay a single dead-letter entry
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      responses:
+        "202":
+          description: Dead letter replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                required:
+                  - replayed
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers:
+    post:
+      operationId: adminUpsertWebhookSubscriber
+      summary: Upsert a webhook subscriber (admin)
+      description: Idempotent upsert keyed on (organization_id, url). Delivery history
+        is preserved across re-registrations. Secret is never returned.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                url:
+                  type: string
+                  format: uri
+                secret:
+                  type: string
+                  description: Signing secret. Write-once/sensitive — not returned in responses.
+                events:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - organization_id
+                - url
+                - secret
+      responses:
+        "200":
+          description: Subscriber upserted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWebhookSubscriber"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: adminListWebhookSubscribers
+      summary: List webhook subscribers for an organization (admin)
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Subscriber list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscribers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminWebhookSubscriber"
+                required:
+                  - subscribers
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers/{id}/rotate-secret:
+    post:
+      operationId: adminRotateWebhookSubscriberSecret
+      summary: Rotate the signing secret for a subscriber (admin)
+      description: The previous secret is preserved during a grace window so in-flight
+        deliveries continue to verify. Secret material is never returned.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                new_secret:
+                  type: string
+                  description: New signing secret. Write-once/sensitive — not returned in
+                    responses.
+              required:
+                - organization_id
+                - new_secret
+      responses:
+        "200":
+          description: Secret rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  rotated_at:
+                    type:
+                      - string
+                      - "null"
+                    format: date-time
+                required:
+                  - id
+                  - rotated_at
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/pause/status:
+    get:
+      operationId: adminGetWebhookPauseStatus
+      summary: Get webhook delivery pause state
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Pause state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/pause:
+    post:
+      operationId: adminPauseWebhookDelivery
+      summary: Pause all webhook delivery
+      description: Halts outbound webhook delivery. Events continue to accumulate in
+        the outbox. Idempotent.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Delivery paused
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/resume:
+    post:
+      operationId: adminResumeWebhookDelivery
+      summary: Resume webhook delivery
+      description: Re-enables outbound webhook delivery and drains the outbox backlog.
+        Idempotent.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Delivery resumed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/{id}/replay:
+    post:
+      operationId: adminReplayWebhookWindow
+      summary: Replay dead-letter entries for a subscriber within a time window
+      description: "Rate-bounded: max 500 events per request by default. Idempotent
+        via `replay_marker`."
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_time:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 window start (inclusive)
+                end_time:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 window end (exclusive)
+                replay_marker:
+                  type: string
+                  description: Idempotency key — re-using returns cached result
+                max_events:
+                  type: integer
+                  exclusiveMinimum: 0
+                  description: Cap on events replayed (default 500)
+              required:
+                - start_time
+                - end_time
+      responses:
+        "200":
+          description: Replay complete
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                  count:
+                    type: integer
+                  success_count:
+                    type: integer
+                  failure_count:
+                    type: integer
+                  replay_marker:
+                    type: string
+                required:
+                  - replayed
+                  - count
+                  - success_count
+                  - failure_count
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/egress-allowlist:
+    get:
+      operationId: adminListEgressAllowlist
+      summary: List egress allowlist entries for an organization
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Egress allowlist
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  egress_allowlist:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EgressAllowlistEntry"
+                required:
+                  - egress_allowlist
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    post:
+      operationId: adminAddEgressAllowlistEntry
+      summary: Add a host to an org's egress allowlist
+      description: Idempotent. Webhooks targeting URLs whose host is not on the
+        allowlist are rejected at creation time.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                host:
+                  type: string
+                  example: api.partner.com
+              required:
+                - organization_id
+                - host
+      responses:
+        "201":
+          description: Entry added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressAllowlistEntry"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: adminRemoveEgressAllowlistEntry
+      summary: Remove a host from an org's egress allowlist
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                host:
+                  type: string
+                  example: api.partner.com
+              required:
+                - organization_id
+                - host
+      responses:
+        "200":
+          description: Entry removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed:
+                    type: boolean
+                required:
+                  - removed
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/{id}/stats:
+    get:
+      operationId: adminGetWebhookSubscriberStats
+      summary: Get delivery analytics for a webhook subscriber
+      description: Aggregated delivery stats over a configurable time window (max 72 h).
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+        - name: window
+          in: query
+          schema:
+            type: string
+            default: 24h
+          description: Time window, e.g. "1h", "24h", "72h", "3d"
+      responses:
+        "200":
+          description: Subscriber delivery stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberDeliveryStats"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers/{id}/field-policy:
+    patch:
+      operationId: adminUpdateWebhookSubscriberFieldPolicy
+      summary: Update the field masking policy for a subscriber
+      description: Controls which payload fields are included in webhook deliveries
+        and whether PII is stripped.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                field_policy:
+                  $ref: "#/components/schemas/FieldPolicy"
+              required:
+                - organization_id
+                - field_policy
+      responses:
+        "200":
+          description: Field policy updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  field_policy:
+                    $ref: "#/components/schemas/FieldPolicy"
+                required:
+                  - id
+                  - field_policy
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
 webhooks: {}

@@ -20,6 +20,8 @@ type Submission = { status: string; txHash?: string; error?: string }
 
 const cleanupExpiredSessions = jest.fn<(batchSize: number) => Promise<number>>()
 const purgeSoftDeletedVaults = jest.fn<(organizationId: string, batchSize?: number) => Promise<number>>()
+const purgeProcessedOutbox = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
+const purgeDeliveryAttempts = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
 const relayOutboxBatch = jest.fn<(batchSize?: number) => Promise<number>>()
 const submitSlash = jest.fn<(vaultId: string, milestoneId: string | null) => Promise<{ submission: Submission }>>()
 const markSettlementSubmitted = jest.fn<(id: string, txHash: string, trx: unknown) => Promise<void>>()
@@ -67,7 +69,11 @@ jest.unstable_mockModule('../services/stepUpStore.js', () => ({
   getStepUpStore: jest.fn(),
   setStepUpStore: jest.fn(),
 }))
-jest.unstable_mockModule('../services/retention.js', () => ({ purgeSoftDeletedVaults }))
+jest.unstable_mockModule('../services/retention.js', () => ({
+  purgeSoftDeletedVaults,
+  purgeProcessedOutbox,
+  purgeDeliveryAttempts,
+}))
 jest.unstable_mockModule('../services/outboxRelay.js', () => ({ relayOutboxBatch }))
 jest.unstable_mockModule('../services/soroban.js', () => ({ submitSlash }))
 jest.unstable_mockModule('../services/settlementOperations.js', () => ({
@@ -155,6 +161,8 @@ describe('createDefaultJobHandlers', () => {
     markSettlementSubmitted.mockResolvedValue(undefined)
     confirmSettlementOperation.mockResolvedValue(undefined)
     recordSettlementAttemptFailure.mockImplementation(async (_id, code) => ({ attemptCount: 1, failureCode: code }))
+    purgeProcessedOutbox.mockResolvedValue(0)
+    purgeDeliveryAttempts.mockResolvedValue(0)
     TransactionETLService.mockImplementation(() => ({ reconcileVaults }))
   })
 
@@ -239,13 +247,19 @@ describe('createDefaultJobHandlers', () => {
   })
 
   describe('retention.purge', () => {
-    it('purges soft-deleted vaults for the organization', async () => {
+    it('purges soft-deleted vaults and operational tables for the organization', async () => {
       purgeSoftDeletedVaults.mockResolvedValue(3)
+      purgeProcessedOutbox.mockResolvedValue(4)
+      purgeDeliveryAttempts.mockResolvedValue(5)
 
       await run('retention.purge', { organizationId: 'org-1', batchSize: 25 })
 
       expect(purgeSoftDeletedVaults).toHaveBeenCalledWith('org-1', 25)
-      expect(loggedLines(logSpy)).toEqual(['[jobs:retention.purge] purged=3 attempt=2'])
+      expect(purgeProcessedOutbox).toHaveBeenCalledWith({ batchSize: 25 })
+      expect(purgeDeliveryAttempts).toHaveBeenCalledWith({ batchSize: 25 })
+      expect(loggedLines(logSpy)).toEqual([
+        '[jobs:retention.purge] purged=3 deletedOutbox=4 deletedDeliveryAttempts=5 attempt=2',
+      ])
     })
 
     it('leaves the batch size to the service when the payload has none', async () => {
@@ -254,6 +268,8 @@ describe('createDefaultJobHandlers', () => {
       await run('retention.purge', { organizationId: 'org-2' })
 
       expect(purgeSoftDeletedVaults).toHaveBeenCalledWith('org-2', undefined)
+      expect(purgeProcessedOutbox).toHaveBeenCalledWith({ batchSize: undefined })
+      expect(purgeDeliveryAttempts).toHaveBeenCalledWith({ batchSize: undefined })
     })
   })
 

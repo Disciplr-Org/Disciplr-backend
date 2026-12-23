@@ -21,6 +21,9 @@
  *  - vaults connection exposes pageInfo with hasNextPage / endCursor
  *  - Nested vault.validations are scoped to org vault ids
  *  - Nested milestone.validations are scoped to org vault ids
+ *  - Vault.analytics returns org-scoped totals, never global (getAnalyticsByPeriod not called)
+ *  - root orgAnalytics returns org-scoped totals
+ *  - root orgAnalytics rejects unsupported period with BAD_USER_INPUT
  */
 import { describe, it, expect, jest, beforeEach } from '@jest/globals'
 import express from 'express'
@@ -70,6 +73,24 @@ jest.unstable_mockModule('../services/vaultStore.js', () => ({
 
 jest.unstable_mockModule('../services/analytics.service.js', () => ({
   getAnalyticsByPeriod: jest.fn<any>().mockResolvedValue({ totalVaults: 1, successRate: 1.0 }),
+}))
+
+jest.unstable_mockModule('../services/orgAnalytics.js', () => ({
+  getOrgAnalytics: jest.fn<any>().mockImplementation((orgId: string) =>
+    Promise.resolve({
+      orgId,
+      analytics: {
+        totalCapital: '999',
+        successRate: 1.0,
+        activeVaults: orgId === ORG_A ? 1 : 5,
+        completedVaults: 0,
+        failedVaults: 0,
+      },
+      teamPerformance: [],
+      generatedAt: new Date().toISOString(),
+    }),
+  ),
+  listOrgVaultsForRiskAnalytics: jest.fn<any>().mockResolvedValue([]),
 }))
 
 jest.unstable_mockModule('../services/verifiers.js', () => ({
@@ -339,5 +360,74 @@ describe('GraphQL org-scoped authorization', () => {
     const msVerIds: string[] = milestones[0].validations.map((v: any) => v.id)
     expect(msVerIds).toContain('ver-2')       // ms-a1 → vault-a1 ∈ org-a ✓
     expect(msVerIds).not.toContain('ver-3')   // vault-b1 ∈ org-b ✗
+  })
+
+  // --- Two-org analytics isolation ---
+
+  it('Vault.analytics returns org-scoped totals and never calls getAnalyticsByPeriod', async () => {
+    // Org A has 1 vault; org B has 5 (mocked via getOrgAnalytics).
+    // The global getAnalyticsByPeriod must never be called — it leaks cross-tenant data.
+    const { getAnalyticsByPeriod: spiedGlobal } = await import('../services/analytics.service.js') as any
+
+    // Set up 5 vaults for org B to confirm the mock wires through per-org values.
+    const ORG_B_VAULTS = Array.from({ length: 5 }, (_, i) => ({
+      id: `vault-b${i + 1}`, orgId: ORG_B, amount: '200', status: 'active',
+      createdAt: '2024-01-01T00:00:00.000Z', milestones: [],
+    }))
+
+    mockListVaultsByOrg.mockImplementation((orgId: string) =>
+      Promise.resolve(
+        orgId === ORG_A
+          ? vaultPage([VAULT_A1])
+          : vaultPage(ORG_B_VAULTS),
+      ),
+    )
+    mockGetVaultById.mockImplementation((id: string) =>
+      Promise.resolve([VAULT_A1, ...ORG_B_VAULTS].find(v => v.id === id) ?? null),
+    )
+
+    // Org A: query vault analytics — should see 1 total vault (activeVaults=1 from mock)
+    const appA = buildContextApp(ORG_A)
+    const resA = await gqlPost(appA, ORG_A, `{
+      vaults { edges { node { analytics { totalVaults } } } }
+    }`)
+    expect(resA.status).toBe(200)
+    expect(resA.body.errors).toBeUndefined()
+    const aVaultTotals: number[] = resA.body.data.vaults.edges.map((e: any) => e.node.analytics.totalVaults)
+    // org-a mock returns activeVaults=1, completed=0, failed=0 → totalVaults=1
+    expect(aVaultTotals).toEqual([1])
+
+    // Org B: query vault analytics — should see 5 total vaults
+    const appB = buildContextApp(ORG_B)
+    const resB = await gqlPost(appB, ORG_B, `{
+      vaults { edges { node { analytics { totalVaults } } } }
+    }`)
+    expect(resB.status).toBe(200)
+    expect(resB.body.errors).toBeUndefined()
+    const bVaultTotals: number[] = resB.body.data.vaults.edges.map((e: any) => e.node.analytics.totalVaults)
+    // org-b mock returns activeVaults=5, completed=0, failed=0 → totalVaults=5
+    bVaultTotals.forEach(t => expect(t).toBe(5))
+
+    // The global getAnalyticsByPeriod must never have been called
+    expect(spiedGlobal).not.toHaveBeenCalled()
+  })
+
+  it('root orgAnalytics query returns org-scoped analytics', async () => {
+    const app = buildContextApp(ORG_A)
+    const res = await gqlPost(app, ORG_A, '{ orgAnalytics(period: "30d") { activeVaults successRate } }')
+    expect(res.status).toBe(200)
+    expect(res.body.errors).toBeUndefined()
+    expect(res.body.data.orgAnalytics).toMatchObject({
+      activeVaults: 1,
+      successRate: 1.0,
+    })
+  })
+
+  it('root orgAnalytics rejects an unsupported period with BAD_USER_INPUT', async () => {
+    const app = buildContextApp(ORG_A)
+    const res = await gqlPost(app, ORG_A, '{ orgAnalytics(period: "all") { activeVaults } }')
+    expect(res.status).toBe(200)
+    expect(res.body.errors).toBeDefined()
+    expect(res.body.errors[0].extensions?.code).toBe('BAD_USER_INPUT')
   })
 })

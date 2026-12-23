@@ -24,7 +24,9 @@ import { AppError } from '../middleware/errorHandler.js'
 import { queryParser } from '../middleware/queryParser.js'
 import { etagMatches } from '../utils/etag.js'
 import type { PersistedVault, VaultCreateResponse } from '../types/vaults.js'
+import { DISPUTE_RESOLUTION_TARGETS, type DisputeResolutionTarget } from '../types/vault.js'
 import { requireVaultReadAccess, resolveVaultActor } from '../services/vaultAccess.js'
+import { createVaultPrefillFromVault } from '../utils/vaultPrefill.js'
 
 export const vaultsRouter = Router()
 
@@ -214,7 +216,7 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
       metadata: { creator: input.creator, amount: input.amount },
     })
 
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(replayed ? 200 : 201).json(responseBody)
   } catch (error) {
     if (error instanceof VaultCreationIdempotencyConflictError || error instanceof VaultCreationOwnerError) {
@@ -229,6 +231,34 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
     res.status(500).json({ error: 'Failed to create vault.' })
   }
 })
+
+// ─── GET /api/vaults/:id/template ────────────────────────────────────────────
+
+// GET /api/vaults/:id/template
+// Returns the clone prefill payload (amount, verifier, destinations and
+// milestones only) using the same read guards and 404 behaviour as the detail
+// route.
+vaultsRouter.get(
+  '/:id/template',
+  authenticate,
+  requireScopes(ApiScope.ReadVaults),
+  requireValidVaultId,
+  requireVaultReadAccess,
+  async (req: Request, res: Response) => {
+    try {
+      const vault = (res.locals.vault as PersistedVault) ?? (await getVaultById(req.params.id))
+
+      if (!vault) {
+        res.status(404).json({ error: 'Vault not found' })
+        return
+      }
+
+      res.json(createVaultPrefillFromVault(vault).createVaultPrefill)
+    } catch (_err) {
+      res.status(500).json({ error: 'Failed to fetch vault template' })
+    }
+  },
+)
 
 // ─── GET /api/vaults/:id ─────────────────────────────────────────────────────
 
@@ -368,7 +398,7 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     //   created_at: new Date(),
     // })
 
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(200).json({
       message: 'Vault cancelled',
       id: vaultId,
@@ -393,12 +423,9 @@ vaultsRouter.post('/:id/dispute', authenticate, requireAdmin, requireValidVaultI
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault placed into disputed state', id: req.params.id })
 })
-
-const DISPUTE_RESOLUTION_TARGETS = ['active', 'completed', 'failed'] as const
-type DisputeResolutionTarget = (typeof DISPUTE_RESOLUTION_TARGETS)[number]
 
 const isDisputeResolutionTarget = (value: unknown): value is DisputeResolutionTarget =>
   typeof value === 'string' && (DISPUTE_RESOLUTION_TARGETS as readonly string[]).includes(value)
@@ -423,7 +450,7 @@ vaultsRouter.post('/:id/resolve-dispute', authenticate, requireAdmin, requireVal
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault dispute resolved', id: req.params.id, status: target })
 })
 
@@ -445,9 +472,11 @@ vaultsRouter.get('/user/:address', authenticate, requireScopes(ApiScope.ReadVaul
     actor.role === UserRole.ADMIN ||
     actor.role === 'ADMIN' ||
     actor.role?.toUpperCase() === 'ADMIN'
+  // Self is derived from verified JWT claims or an API key bound to the user;
+  // the client-supplied x-wallet-address header never grants access.
   const isSelf =
-    actor.userId === address ||
-    actor.walletAddress === address ||
+    req.user?.userId === address ||
+    req.user?.walletAddress === address ||
     req.apiKeyAuth?.userId === address
 
   if (!isAdmin && !isSelf) {
