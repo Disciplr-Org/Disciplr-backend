@@ -137,4 +137,4 @@ Status codes: 200, 400, 401, 403, 404, 500
 
 ## Testing
 
-Run tests: `npm test src/routes/admin.test.ts`
+Run the test suite with `npm test` (no standalone admin user-management route test file currently exists; related admin coverage lives in `src/tests/admin.dualControl.test.ts` and `src/tests/adminVerifiers.test.ts`).

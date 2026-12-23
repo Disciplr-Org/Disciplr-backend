@@ -4,18 +4,45 @@ import { describe, expect, it, beforeEach, jest } from '@jest/globals'
 import { Keypair } from '@stellar/stellar-sdk'
 import { generateValidToken } from './helpers/rbacTestUtils.js'
 import { UserRole } from '../types/user.js'
-import { vaultsRouter } from '../routes/vaults.js'
-import { milestonesRouter } from '../routes/milestones.js'
-import { errorHandler } from '../middleware/errorHandler.js'
-import { canReadVault, type VaultActor } from '../services/vaultAccess.js'
-import {
+import type { PersistedVault } from '../types/vaults.js'
+import type { VaultActor } from '../services/vaultAccess.js'
+
+const mockMemberships = new Map<string, Array<{ id: string; organization_id: string; user_id: string; role: string }>>()
+let mockMembershipError: Error | null = null
+
+const mockDb = jest.fn((table: string) => {
+  if (table === 'memberships') {
+    return {
+      where: (pred: { organization_id: string; user_id: string }) => ({
+        select: async () => {
+          if (mockMembershipError) throw mockMembershipError
+          return mockMemberships.get(`${pred.organization_id}:${pred.user_id}`) ?? []
+        },
+      }),
+    }
+  }
+  return {
+    where: () => ({ first: async () => undefined, select: async () => [] }),
+    whereIn: () => ({ andWhere: () => ({ first: async () => undefined }) }),
+  }
+})
+
+jest.unstable_mockModule('../db/index.js', () => ({
+  default: mockDb,
+  db: mockDb,
+  pool: { query: jest.fn() },
+}))
+
+const { vaultsRouter } = await import('../routes/vaults.js')
+const { milestonesRouter } = await import('../routes/milestones.js')
+const { errorHandler } = await import('../middleware/errorHandler.js')
+const { canReadVault } = await import('../services/vaultAccess.js')
+const {
   setTestVaults,
   resetVaultStore,
   listVaults,
-} from '../services/vaultStore.js'
-import { setOrganizations, setOrgMembers } from '../models/organizations.js'
-import type { PersistedVault } from '../types/vaults.js'
-import { setPgPoolForTest } from '../db/pool.js'
+} = await import('../services/vaultStore.js')
+const { setPgPoolForTest } = await import('../db/pool.js')
 
 describe('Vault and milestone read authorisation (Issue #1719)', () => {
   // ─── Fixtures ──────────────────────────────────────────────────────────────
@@ -118,11 +145,10 @@ describe('Vault and milestone read authorisation (Issue #1719)', () => {
     resetVaultStore()
     setTestVaults([personalVault, orgVault, deletedVault])
 
-    setOrganizations([
-      { id: 'org_1', name: 'Org One', createdAt: new Date().toISOString() },
-    ])
-    setOrgMembers([
-      { orgId: 'org_1', userId: orgMemberWallet, role: 'member' },
+    mockMemberships.clear()
+    mockMembershipError = null
+    mockMemberships.set(`org_1:${orgMemberWallet}`, [
+      { id: 'mem-1', organization_id: 'org_1', user_id: orgMemberWallet, role: 'member' },
     ])
 
     app = express()
@@ -221,6 +247,15 @@ describe('Vault and milestone read authorisation (Issue #1719)', () => {
       expect(res.body).not.toHaveProperty('amount')
       expect(res.body).not.toHaveProperty('creator')
       expect(res.body).not.toHaveProperty('orgId')
+    })
+
+    it('Propagates DB errors from memberships lookup as 500 (fails closed)', async () => {
+      mockMembershipError = new Error('connection refused')
+      const res = await request(app)
+        .get(`/api/vaults/${orgVaultId}`)
+        .set('Authorization', `Bearer ${orgMemberToken}`)
+
+      expect(res.status).toBe(500)
     })
   })
 
@@ -331,6 +366,55 @@ describe('Vault and milestone read authorisation (Issue #1719)', () => {
       const res = await request(app)
         .get(`/api/vaults/user/${creatorWallet}`)
         .set('Authorization', `Bearer ${adminToken}`)
+
+      expect(res.status).toBe(200)
+    })
+  })
+
+  describe('x-wallet-address header does not grant vault access (#2019)', () => {
+    it("stranger spoofing creator via header gets 404 on GET /api/vaults/:id", async () => {
+      const res = await request(app)
+        .get(`/api/vaults/${personalVaultId}`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .set('x-wallet-address', creatorWallet)
+
+      expect(res.status).toBe(404)
+      expect(res.body).not.toHaveProperty('amount')
+      expect(res.body).not.toHaveProperty('milestones')
+    })
+
+    it("stranger spoofing creator via header gets 403 on GET /api/vaults/user/:address", async () => {
+      const res = await request(app)
+        .get(`/api/vaults/user/${creatorWallet}`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .set('x-wallet-address', creatorWallet)
+
+      expect(res.status).toBe(403)
+    })
+
+    it('JWT with walletAddress claim equal to creator can read vault by id', async () => {
+      const walletClaimToken = generateValidToken({
+        userId: strangerWallet,
+        role: UserRole.USER,
+        walletAddress: creatorWallet,
+      })
+      const res = await request(app)
+        .get(`/api/vaults/${personalVaultId}`)
+        .set('Authorization', `Bearer ${walletClaimToken}`)
+
+      expect(res.status).toBe(200)
+      expect(res.body.id).toBe(personalVaultId)
+    })
+
+    it("JWT with walletAddress claim equal to creator can view that address's vaults", async () => {
+      const walletClaimToken = generateValidToken({
+        userId: strangerWallet,
+        role: UserRole.USER,
+        walletAddress: creatorWallet,
+      })
+      const res = await request(app)
+        .get(`/api/vaults/user/${creatorWallet}`)
+        .set('Authorization', `Bearer ${walletClaimToken}`)
 
       expect(res.status).toBe(200)
     })

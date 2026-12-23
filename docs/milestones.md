@@ -225,7 +225,7 @@ Located at `src/repositories/milestoneRepository.ts`.
 
 ```typescript
 import knex from 'knex'
-import { MilestoneRepository } from './src/repositories/milestoneRepository.js'
+import { MilestoneRepository } from './src/repositories/milestoneRepository.ts'
 
 const db = knex({ client: 'pg', connection: process.env.DATABASE_URL })
 const repo = new MilestoneRepository(db)
@@ -353,7 +353,7 @@ After every batch, progress is recorded via `recordEmbeddingReindexProgress` in
 `src/services/dbMetrics.ts` and readable via `getEmbeddingReindexProgress()`:
 
 ```ts
-import { getEmbeddingReindexProgress } from './src/services/dbMetrics.js'
+import { getEmbeddingReindexProgress } from './src/services/dbMetrics.ts'
 
 getEmbeddingReindexProgress()
 // => { processed, reindexed, skippedUpToDate, cursor, done, modelVersion, recordedAt }

@@ -39,15 +39,44 @@ describe('requireOrgAccess middleware', () => {
       if (table === 'organizations') {
         return { where: () => ({ first: () => Promise.resolve({ id: 'org-123' }) }) }
       }
-      if (table === 'org_members') {
+      if (table === 'memberships') {
         return {
-          where: () => ({ first: () => Promise.resolve({ role: 'admin' }) }),
+          where: () => ({ select: () => Promise.resolve([{ role: 'admin' }]) }),
         }
       }
       return {}
     })
 
     const middleware = requireOrgAccess('admin', 'member')
+    await middleware(req, {} as any, mockNext)
+    expect(mockNext).toHaveBeenCalledTimes(1)
+    expect(mockNext).toHaveBeenCalledWith()
+  })
+
+  it('picks highest-precedence role across org and team memberships', async () => {
+    const req = {
+      params: { orgId: 'org-123' },
+      query: {},
+    } as unknown as Request;
+    mockGetAuthenticatedUserId.mockReturnValue('user-1')
+    mockDb.mockImplementation((table: string) => {
+      if (table === 'organizations') {
+        return { where: () => ({ first: () => Promise.resolve({ id: 'org-123' }) }) }
+      }
+      if (table === 'memberships') {
+        return {
+          where: () => ({
+            select: () => Promise.resolve([
+              { role: 'member', team_id: null },
+              { role: 'admin', team_id: 'team-1' },
+            ]),
+          }),
+        }
+      }
+      return {}
+    })
+
+    const middleware = requireOrgAccess('admin')
     await middleware(req, {} as any, mockNext)
     expect(mockNext).toHaveBeenCalledTimes(1)
     expect(mockNext).toHaveBeenCalledWith()
@@ -88,8 +117,8 @@ describe('requireOrgAccess middleware', () => {
       if (table === 'organizations') {
         return { where: () => ({ first: () => Promise.resolve({ id: 'org-123' }) }) }
       }
-      if (table === 'org_members') {
-        return { where: () => ({ first: () => Promise.resolve(undefined) }) }
+      if (table === 'memberships') {
+        return { where: () => ({ select: () => Promise.resolve([]) }) }
       }
       return {}
     })
@@ -108,8 +137,8 @@ describe('requireOrgAccess middleware', () => {
       if (table === 'organizations') {
         return { where: () => ({ first: () => Promise.resolve({ id: 'org-123' }) }) }
       }
-      if (table === 'org_members') {
-        return { where: () => ({ first: () => Promise.resolve({ role: 'viewer' }) }) }
+      if (table === 'memberships') {
+        return { where: () => ({ select: () => Promise.resolve([{ role: 'viewer' }]) }) }
       }
       return {}
     })

@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express'
 import { getVaultById } from './vaultStore.js'
 import { UserRole } from '../types/user.js'
-import { getMemberRole, isOrgMember } from '../models/organizations.js'
+import { getEffectiveOrgMembership } from './membership.js'
 import db from '../db/index.js'
 import type { PersistedVault } from '../types/vaults.js'
 
@@ -20,7 +20,9 @@ export function resolveVaultActor(req: Request): VaultActor {
   const userId = req.user?.userId ?? req.apiKeyAuth?.userId ?? null
   const role = req.user?.role ?? null
   const orgId = req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? (req as any).orgId ?? null
-  const walletAddress = req.header('x-wallet-address') ?? (req.user as any)?.walletAddress ?? null
+  // Wallet identity for authorization comes only from the verified JWT claim.
+  // The client-supplied x-wallet-address header is never trusted here.
+  const walletAddress = req.user?.walletAddress ?? null
 
   return {
     userId,
@@ -133,16 +135,6 @@ export function canReadVault(
         return true
       }
     }
-
-    if (actor.userId) {
-      const role = getMemberRole(vaultOrgId, actor.userId)
-      if (role && validReadRoles.includes(role.toLowerCase())) {
-        return true
-      }
-      if (isOrgMember(vaultOrgId, actor.userId)) {
-        return true
-      }
-    }
   }
 
   return false
@@ -172,19 +164,13 @@ export const requireVaultReadAccess: RequestHandler = async (
 
     const actor = resolveVaultActor(req)
 
-    // If vault is org-scoped and actor has a userId but no orgRole yet, check DB if available
+    // If vault is org-scoped and actor has a userId but no orgRole yet, check DB
     const vaultOrgId = vault.organization_id ?? vault.orgId
     if (vaultOrgId && actor.userId && !actor.orgRole) {
-      try {
-        const membership = await db('org_members')
-          .where({ org_id: vaultOrgId, user_id: actor.userId })
-          .first()
-        if (membership) {
-          actor.orgId = vaultOrgId
-          actor.orgRole = membership.role
-        }
-      } catch {
-        // DB not available or table doesn't exist; memory store fallback is already checked in canReadVault
+      const membership = await getEffectiveOrgMembership(vaultOrgId, actor.userId)
+      if (membership) {
+        actor.orgId = vaultOrgId
+        actor.orgRole = membership.role
       }
     }
 

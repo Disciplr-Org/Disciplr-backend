@@ -3,19 +3,29 @@ import express, { Request, Response, NextFunction } from 'express'
 import request from 'supertest'
 import { ApiScope } from '../types/auth.js'
 
+const ORG_ID = '00000000-0000-4000-8000-000000000123'
+
 jest.unstable_mockModule('../db/pool.js', () => ({ getPgPool: () => null }))
+const mockAuthenticate = (req: Request, _res: Response, next: NextFunction) => {
+  const userId = req.header('x-user-id')?.trim()
+  if (userId) (req as any).authUser = { userId }
+  next()
+}
+
 jest.unstable_mockModule('../middleware/auth.js', () => ({
-  requireUserAuth: (req: Request, _res: Response, next: NextFunction) => {
-    const userId = req.header('x-user-id')?.trim()
-    if (userId) (req as any).authUser = { userId }
-    next()
-  },
+  authenticate: mockAuthenticate,
+  requireUserAuth: mockAuthenticate,
+}))
+jest.unstable_mockModule('../middleware/orgAuth.js', () => ({
+  requireOrgAccess: () => (_req: Request, _res: Response, next: NextFunction) => next(),
 }))
 jest.unstable_mockModule('../services/organization.js', () => ({
-  getOrganizationById: jest.fn(async (orgId: string) => (orgId === 'org-123' ? { id: orgId } : null)),
+  getOrganizationById: jest.fn(async (orgId: string) => (orgId === ORG_ID ? { id: orgId } : null)),
 }))
 jest.unstable_mockModule('../services/membership.js', () => ({
-  getOrgMembership: jest.fn(async () => ({ role: 'admin' })),
+  getOrgMembership: jest.fn(async (_orgId: string, userId: string) =>
+    userId === 'user-admin' ? { role: 'admin' } : null,
+  ),
 }))
 
 const { getApiKeyUsageHandler } = await import('../routes/apiKeys.js')
@@ -72,7 +82,7 @@ describe('API key usage analytics', () => {
     setApiKeyRepositoryForTests(repo as any)
     const apiKeyId = 'key-1'
     await repo.create({
-      id: apiKeyId, userId: 'user-admin', orgId: 'org-123', keyHash: 'hash-1',
+      id: apiKeyId, userId: 'user-admin', orgId: ORG_ID, keyHash: 'hash-1',
       label: 'Test Key', scopes: [ApiScope.ReadAnalytics], createdAt: new Date().toISOString(), revokedAt: null,
     })
 
@@ -91,12 +101,12 @@ describe('API key usage analytics', () => {
     setApiKeyRepositoryForTests(repo as any)
     const apiKeyId = 'key-3'
     await repo.create({
-      id: apiKeyId, userId: 'user-admin', orgId: 'org-123', keyHash: 'somehash',
+      id: apiKeyId, userId: 'user-admin', orgId: ORG_ID, keyHash: 'somehash',
       label: 'Test Key', scopes: [ApiScope.ReadAnalytics], createdAt: new Date().toISOString(), revokedAt: null,
       lastUsedAt: new Date().toISOString(), requestCount: 5, lastIp: '192.168.1.1',
     })
 
-    const response = await request(buildApp()).get('/api/orgs/org-123/api-keys/usage').set('x-user-id', 'user-admin')
+    const response = await request(buildApp()).get(`/api/orgs/${ORG_ID}/api-keys/usage`).set('x-user-id', 'user-admin')
 
     expect(response.status).toBe(200)
     expect(Array.isArray(response.body.usage)).toBe(true)
@@ -105,5 +115,19 @@ describe('API key usage analytics', () => {
     expect(response.body.usage[0].requestCount).toBe(5)
     expect(response.body.usage[0].lastIp).toBe('192.168.1.1')
     expect(response.body.usage[0].keyHash).toBeUndefined()
+  })
+
+  it('rejects requests without an authenticated user', async () => {
+    const response = await request(buildApp()).get(`/api/orgs/${ORG_ID}/api-keys/usage`)
+
+    expect(response.status).toBe(401)
+  })
+
+  it('rejects users who are not members of the organization', async () => {
+    const response = await request(buildApp())
+      .get(`/api/orgs/${ORG_ID}/api-keys/usage`)
+      .set('x-user-id', 'user-nonmember')
+
+    expect(response.status).toBe(403)
   })
 })

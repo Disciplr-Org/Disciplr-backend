@@ -30,7 +30,6 @@ describe('liveness and readiness', () => {
     }
   })
 
-  // TODO(drips-wave): re-enable — data routes no longer return 503 'Database unavailable' in this scenario
   it.each([{ NODE_ENV: 'production' }, { DATABASE_URL: 'postgres://test:test@127.0.0.1:1/test' }])(
     'rejects data routes instead of accepting writes into demo memory: %j', async (env) => {
       const app = createApp(provider(env))
