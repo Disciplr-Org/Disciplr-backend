@@ -1,5 +1,7 @@
 import db from '../db/index.js'
 
+export const STEP_UP_SESSION_PREFIX = 'stepup_'
+
 export interface StepUpNonce {
   nonce: string
   userId: string

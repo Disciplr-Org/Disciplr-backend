@@ -105,6 +105,18 @@ export const envSchema = z
       .string()
       .min(16, "must be at least 16 characters"),
 
+    // ── WebAuthn step-up / credential registration ──────────
+    // Comma-separated allowlist of origins accepted in clientDataJSON.origin.
+    WEBAUTHN_ORIGINS: z.string().optional(),
+    // Relying party id; authenticatorData.rpIdHash must equal SHA-256(RP_ID).
+    WEBAUTHN_RP_ID: z.string().optional(),
+    // Require the UP flag on assertions/attestations (default: true).
+    WEBAUTHN_REQUIRE_UP: z.string().optional(),
+    // Require the UV flag on assertions/attestations (default: false).
+    WEBAUTHN_REQUIRE_UV: z.string().optional(),
+    // Optional "required" sets the same behaviour as WEBAUTHN_REQUIRE_UV=true.
+    WEBAUTHN_USER_VERIFICATION: z.string().optional(),
+
     // JWT key rotation support – JSON encoded array of {kid, secret, retiredAt?}
     JWT_KEYS: z
       .string()
