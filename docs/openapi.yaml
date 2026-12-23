@@ -12,6 +12,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    metricsAuth:
+      type: http
+      scheme: bearer
+      description: Prometheus scrape bearer token (METRICS_TOKEN) or IP allowlist
+        (METRICS_ALLOWLIST)
   schemas:
     PaginationCursor:
       type: object
@@ -116,6 +121,63 @@ components:
         - status
         - createdAt
         - updatedAt
+    DeepHealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+            - error
+          example: ok
+        timestamp:
+          type: string
+          format: date-time
+        uptime:
+          type: number
+        details:
+          type: object
+          additionalProperties: {}
+      required:
+        - status
+        - timestamp
+        - uptime
+        - details
+    SecurityHealthResponse:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        privacy:
+          type: object
+          properties:
+            categoryCounts:
+              type: object
+              additionalProperties:
+                type: number
+          required:
+            - categoryCounts
+        deferredReminders:
+          type: object
+          properties:
+            pendingCount:
+              type:
+                - number
+                - "null"
+            dueCount:
+              type:
+                - number
+                - "null"
+            error:
+              type: string
+          required:
+            - pendingCount
+            - dueCount
+      required:
+        - timestamp
+      additionalProperties: {}
     MilestoneCreateRequest:
       type: object
       properties:
@@ -232,6 +294,18 @@ components:
         $ref: "#/components/schemas/VerificationRequest"
       minItems: 1
       maxItems: 100
+    AnalyticsOverviewResponse:
+      type: object
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          example: ok
+      required:
+        - generatedAt
+        - status
     VerifierProfile:
       type: object
       properties:
@@ -1797,6 +1871,80 @@ paths:
                   - timestamp
                   - uptime
                   - service
+  /api/health/deep:
+    get:
+      summary: Deep API health check
+      description: Checks database, migrations, job system, Horizon listener,
+        schedulers, and Soroban RPC pool.
+      tags:
+        - Health
+      responses:
+        "200":
+          description: "All components healthy (status: ok)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+        "207":
+          description: "One or more components degraded (status: degraded)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+        "503":
+          description: "One or more critical components down (status: error)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+  /api/health/security:
+    get:
+      summary: Get security and abuse-detection telemetry (admin only)
+      tags:
+        - Health
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Security telemetry snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityHealthResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/metrics:
+    get:
+      summary: Prometheus metrics scrape endpoint
+      description: Returns Prometheus text exposition format. Authenticated via
+        metricsAuth (METRICS_TOKEN bearer token or METRICS_ALLOWLIST IP).
+      tags:
+        - Health
+      security:
+        - metricsAuth: []
+      responses:
+        "200":
+          description: Prometheus metrics in text/plain exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: "Unauthorized: invalid/missing metrics token or IP not allowlisted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/auth/register:
     post:
       summary: Register a new user
@@ -2066,14 +2214,24 @@ paths:
                   minLength: 16
                   maxLength: 1024
                   pattern: ^[A-Za-z0-9_-]+$
-                publicKey:
+                clientDataJSON:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                authenticatorData:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                signature:
                   type: string
                   minLength: 1
                   maxLength: 8192
               required:
                 - nonce
                 - credentialId
-                - publicKey
+                - clientDataJSON
+                - authenticatorData
+                - signature
       responses:
         "200":
           description: Assertion accepted
@@ -3994,6 +4152,26 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/analytics/overview:
+    get:
+      summary: Get analytics overview
+      tags:
+        - Analytics
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Analytics overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsOverviewResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs/metrics:
     get:
       summary: Get queue metrics
@@ -4085,6 +4263,162 @@ paths:
           description: Job replayed
         "404":
           description: Job not found
+  /api/jobs/depth:
+    get:
+      summary: Get queue depth report (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            description: Optional positive integer stale lease threshold in ms
+          required: false
+          description: Optional positive integer stale lease threshold in ms
+          name: staleLeaseMs
+          in: query
+      responses:
+        "200":
+          description: Queue depth report grouped by job type and state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+        "400":
+          description: Invalid staleLeaseMs parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/jobs/sweep:
+    post:
+      summary: Sweep stale job leases (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            description: Optional positive integer stale lease threshold in ms
+          required: false
+          description: Optional positive integer stale lease threshold in ms
+          name: staleLeaseMs
+          in: query
+      responses:
+        "200":
+          description: Stale lease sweep result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staleLeaseMs:
+                    type: number
+                  reclaimed:
+                    type: array
+                    items: {}
+                  deadLettered:
+                    type: array
+                    items: {}
+                required:
+                  - staleLeaseMs
+                  - reclaimed
+                  - deadLettered
+                additionalProperties: {}
+        "400":
+          description: Invalid staleLeaseMs parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/jobs/{id}/retry:
+    post:
+      summary: Retry a failed job (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+          required: false
+          name: force
+          in: query
+      responses:
+        "202":
+          description: Job queued for retry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  retried:
+                    type: boolean
+                  job:
+                    type: object
+                    additionalProperties: {}
+                required:
+                  - retried
+                  - job
+        "400":
+          description: Unable to retry job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs/health:
     get:
       summary: Get queue health status
