@@ -33,7 +33,7 @@ export function getClassicAddress(address: string): string {
 
 export function isUnsafeAddress(address: string): boolean {
   try {
-    let pubkey: Buffer
+    let pubkey: Uint8Array
     if (StrKey.isValidEd25519PublicKey(address)) {
       pubkey = StrKey.decodeEd25519PublicKey(address)
     } else if (StrKey.isValidMed25519PublicKey(address)) {
@@ -219,7 +219,7 @@ export const createVaultSchema = z
     if (StrKey.isValidMed25519PublicKey(data.destinations.success)) {
       try {
         const decoded = StrKey.decodeMed25519PublicKey(data.destinations.success)
-        const memoId = decoded.readBigUInt64BE(32)
+        const memoId = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength).getBigUint64(32, false)
         if (memoId < 0n) {
           ctx.addIssue({
             code: 'custom',
@@ -238,7 +238,7 @@ export const createVaultSchema = z
     if (StrKey.isValidMed25519PublicKey(data.destinations.failure)) {
       try {
         const decoded = StrKey.decodeMed25519PublicKey(data.destinations.failure)
-        const memoId = decoded.readBigUInt64BE(32)
+        const memoId = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength).getBigUint64(32, false)
         if (memoId < 0n) {
           ctx.addIssue({
             code: 'custom',

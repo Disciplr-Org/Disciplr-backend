@@ -499,7 +499,7 @@ export interface OnChainVaultState {
   status: 'active' | 'completed' | 'failed' | 'cancelled'
 }
 
-type StellarSdkLoader = () => Promise<any>
+type StellarSdkLoader = () => Promise<typeof import('@stellar/stellar-sdk')>
 
 const withRpcTimeout = async <T>(
   operation: Promise<T>,
@@ -655,23 +655,35 @@ export const createDefaultSorobanClient = (
     const {
       Contract,
       rpc: SorobanRpc,
+      TransactionBuilder,
+      BASE_FEE,
       nativeToScVal,
       scValToNative,
     } = await import('@stellar/stellar-sdk')
 
-    const server = new SorobanRpc.Server(config.rpcUrl)
-    const contract = new Contract(config.contractId)
-
     try {
+      const rpcUrl = config.rpcUrl ?? config.rpcUrls[0]
+      if (!rpcUrl) throw new Error('Soroban RPC URL is not configured')
+
+      const server = new SorobanRpc.Server(rpcUrl)
+      const contract = new Contract(config.contractId)
       const callOp = contract.call('get_vault', nativeToScVal(vaultId, { type: 'string' }))
+      const account = await server.getAccount(config.sourceAccount)
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: config.networkPassphrase,
+      })
+        .addOperation(callOp)
+        .setTimeout(30)
+        .build()
 
-      const result = await server.simulateTransaction(callOp)
+      const result = await server.simulateTransaction(tx)
 
-      if (result.result === undefined || result.result === null) {
+      if (!('result' in result) || result.result == null) {
         return null
       }
 
-      const decoded = scValToNative(result.result)
+      const decoded = scValToNative(result.result.retval)
 
       return {
         vault_id: decoded.vault_id || vaultId,

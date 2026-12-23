@@ -70,7 +70,7 @@ function decodePayloadRecord(xdrData: string): DecodedPayload | null {
 
 function decodeScValRecord(xdrData: string, context: string): DecodedPayload | null {
   try {
-    const scVal = xdr.ScVal.fromXDR(xdrData, 'base64')
+    const scVal = xdr.ScVal.fromXdr(xdrData, 'base64')
     const nativeVal = scValToNative(scVal)
     if (nativeVal && typeof nativeVal === 'object' && !Array.isArray(nativeVal)) {
       return nativeVal as DecodedPayload
