@@ -2,12 +2,12 @@
 
 ## Overview
 
-A comprehensive regression test suite has been implemented in [stellarSdkRegression.test.ts](../stellarSdkRegression.test.ts) to validate Stellar SDK v14 compatibility across patch/minor version upgrades. The suite pins all SDK exports required by the backend to surface breaking changes early.
+A comprehensive regression test suite has been implemented in [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts) to validate Stellar SDK v14 compatibility across patch/minor version upgrades. The suite pins all SDK exports required by the backend to surface breaking changes early.
 
 ## Implementation Details
 
 ### Test File
-- **Location:** [stellarSdkRegression.test.ts](../stellarSdkRegression.test.ts)
+- **Location:** [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts)
 - **Coverage:** 34 assertions across 8 test suites
 - **Status:** ✅ All tests passing
 
@@ -88,10 +88,10 @@ Validates end-to-end flows:
 The test is automatically picked up by Jest through the existing pattern in [jest.config.cjs](../jest.config.cjs):
 
 ```javascript
-testMatch: ["**/tests/**/*.test.ts", "**/src/tests/**/*.test.ts", "**/*.test.ts"]
+testMatch: ["**/tests/**/*.test.ts", "**/src/**/*.test.ts"]
 ```
 
-The pattern `**/*.test.ts` includes root-level test files like `stellarSdkRegression.test.ts`.
+The pattern `**/src/**/*.test.ts` includes `src/tests/stellarSdk.regression.test.ts`.
 
 ### Execution
 
@@ -102,17 +102,17 @@ npm test
 
 Output shows:
 ```
-PASS ./stellarSdkRegression.test.ts
+PASS src/tests/stellarSdk.regression.test.ts
 ```
 
 **Specific run:**
 ```bash
-npm test -- stellarSdkRegression.test.ts
+npm test -- src/tests/stellarSdk.regression.test.ts
 ```
 
 **Watch mode:**
 ```bash
-npm test -- stellarSdkRegression.test.ts --watch
+npm test -- src/tests/stellarSdk.regression.test.ts --watch
 ```
 
 ## CI/CD Integration
@@ -154,7 +154,7 @@ git checkout -b chore/stellar-sdk-upgrade-v14.X
 npm install @stellar/stellar-sdk@latest
 
 # 3. Run regression suite
-npm test -- stellarSdkRegression.test.ts
+npm test -- src/tests/stellarSdk.regression.test.ts
 
 # 4. If tests fail, review migration guide
 # See: docs/STELLAR_SDK_UPGRADE_PROCESS.md
@@ -209,7 +209,7 @@ The suite covers 100% of critical SDK surface area:
 ## Files Modified/Created
 
 ### Created
-1. [stellarSdkRegression.test.ts](../stellarSdkRegression.test.ts) — Regression test suite
+1. [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts) — Regression test suite
 2. [docs/STELLAR_SDK_UPGRADE_PROCESS.md](./STELLAR_SDK_UPGRADE_PROCESS.md) — Upgrade guide
 
 ### Modified
@@ -248,13 +248,13 @@ it('exports MyNewExport required by src/services/x.ts', () => {
 ### If tests fail
 ```bash
 # Run with verbose output
-npm test -- stellarSdkRegression.test.ts --verbose
+npm test -- src/tests/stellarSdk.regression.test.ts --verbose
 
 # Run single test
-npm test -- stellarSdkRegression.test.ts -t "Contract constructor"
+npm test -- src/tests/stellarSdk.regression.test.ts -t "Contract constructor"
 
 # Watch mode for iteration
-npm test -- stellarSdkRegression.test.ts --watch
+npm test -- src/tests/stellarSdk.regression.test.ts --watch
 ```
 
 ### Common Issues
