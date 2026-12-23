@@ -1,4 +1,17 @@
-import { ExportRequestSchema, ExportJobResponseSchema, ExportJobStatusSchema, generateOpenApiSpec } from '../docs/openapi-generator.js'
+import {
+  ExportRequestSchema,
+  ExportJobResponseSchema,
+  ExportJobStatusSchema,
+  generateOpenApiSpec,
+  WebhookSubscriptionSchema,
+  CreateWebhookRequestSchema,
+  CreateWebhookResponseSchema,
+  WebhookDeadLetterSchema,
+  FieldPolicySchema,
+  AdminWebhookSubscriberSchema,
+  EgressAllowlistEntrySchema,
+  SubscriberDeliveryStatsSchema,
+} from '../docs/openapi-generator.js'
 
 describe('OpenAPI export schemas', () => {
   it('ExportRequestSchema accepts valid json/all payload', () => {
@@ -184,9 +197,7 @@ describe.skip('OpenAPI notification routes and schemas', () => {
   })
 })
 
-// TODO(ci): re-enable — webhook subscription/admin webhook paths were never
-// registered in src/docs/openapi-generator.ts (#1875 added only these tests).
-describe.skip('OpenAPI webhook routes and schemas', () => {
+describe('OpenAPI webhook routes and schemas', () => {
   it('registers all webhook and admin webhook paths', () => {
     const spec = generateOpenApiSpec() as unknown as {
       paths: Record<string, Record<string, { tags?: string[]; security?: unknown }>>
