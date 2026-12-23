@@ -62,7 +62,10 @@ function bootstrapFixed(app: Express): void {
   // Other routes are added here — but /api/admin, /api/notifications, and
   // /api/webhooks are intentionally absent because app.ts already mounted them.
   const healthRouter = Router()
+  const enterpriseRouter = Router()
   app.use('/api/health', healthRouter)
+  app.use('/api/enterprise', enterpriseRouter)
+  app.use('/api/v1/enterprise', enterpriseRouter)
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +124,14 @@ describe('Fixed bootstrapApp — no duplicate mounts (issue #1053)', () => {
 
   test('/api/webhooks is mounted exactly once', () => {
     expect(countMounts(app, '/api/webhooks')).toBe(1)
+  })
+
+  test('/api/enterprise is mounted exactly once', () => {
+    expect(countMounts(app, '/api/enterprise')).toBe(1)
+  })
+
+  test('/api/v1/enterprise is mounted exactly once', () => {
+    expect(countMounts(app, '/api/v1/enterprise')).toBe(1)
   })
 })
 

@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { db } from '../db/knex.js';
 import { toPublicVault, toPublicMilestone } from '../utils/mappers.js';
 import { maskPii } from '../utils/privacy.js';
@@ -10,15 +10,23 @@ const router = Router();
 
 router.use(authenticate, enterpriseGuard);
 
+async function loadEnterpriseVault(id: string, enterpriseId: string) {
+  return db('vaults')
+    .where({ id, organization_id: enterpriseId })
+    .whereNull('deleted_at')
+    .first();
+}
+
 /**
  * @route GET /api/v1/enterprise/vaults/:id
  * @desc Fetches a vault by ID with strict exposure audit applied.
  */
-router.get('/vaults/:id', async (req: Request, res: Response) => {
+router.get('/vaults/:id', async (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
+  const enterpriseId = req.user!.enterpriseId!;
   
   try {
-    const vault = await db('vaults').where({ id }).first();
+    const vault = await loadEnterpriseVault(id, enterpriseId);
     
     if (!vault) {
       return res.status(404).json({ error: 'Vault not found' });
@@ -33,7 +41,7 @@ router.get('/vaults/:id', async (req: Request, res: Response) => {
     return res.json(publicVault);
   } catch (error) {
     debug('Error fetching vault %s: %O', id, error);
-    return res.status(500).json({ error: 'Internal server error' });
+    return next(error);
   }
 });
 
@@ -41,11 +49,20 @@ router.get('/vaults/:id', async (req: Request, res: Response) => {
  * @route GET /api/v1/enterprise/vaults/:id/milestones
  * @desc Fetches milestones for a vault with strict exposure audit.
  */
-router.get('/vaults/:id/milestones', async (req: Request, res: Response) => {
+router.get('/vaults/:id/milestones', async (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
+  const enterpriseId = req.user!.enterpriseId!;
   
   try {
-    const milestones = await db('milestones').where({ vault_id: id });
+    const vault = await loadEnterpriseVault(id, enterpriseId);
+
+    if (!vault) {
+      return res.status(404).json({ error: 'Vault not found' });
+    }
+
+    const milestones = await db('milestones')
+      .where({ vault_id: id })
+      .whereNull('deleted_at');
     
     debug('Fetching %d milestones for vault %s', milestones.length, id);
 
@@ -53,7 +70,7 @@ router.get('/vaults/:id/milestones', async (req: Request, res: Response) => {
     return res.json(publicMilestones);
   } catch (error) {
     debug('Error fetching milestones for vault %s: %O', id, error);
-    return res.status(500).json({ error: 'Internal server error' });
+    return next(error);
   }
 });
 
