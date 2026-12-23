@@ -214,7 +214,7 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
       metadata: { creator: input.creator, amount: input.amount },
     })
 
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(replayed ? 200 : 201).json(responseBody)
   } catch (error) {
     if (error instanceof VaultCreationIdempotencyConflictError || error instanceof VaultCreationOwnerError) {
@@ -368,7 +368,7 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     //   created_at: new Date(),
     // })
 
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(200).json({
       message: 'Vault cancelled',
       id: vaultId,
@@ -393,7 +393,7 @@ vaultsRouter.post('/:id/dispute', authenticate, requireAdmin, requireValidVaultI
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault placed into disputed state', id: req.params.id })
 })
 
@@ -423,7 +423,7 @@ vaultsRouter.post('/:id/resolve-dispute', authenticate, requireAdmin, requireVal
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault dispute resolved', id: req.params.id, status: target })
 })
 

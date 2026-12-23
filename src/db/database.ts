@@ -63,21 +63,73 @@ const initializePostgresSchema = async (pool: Pool): Promise<void> => {
   `)
 }
 
-const writePostgresSummary = async (pool: Pool): Promise<void> => {
-  const { rows } = await pool.query<AnalyticsStatsRow>(`
+type AnalyticsSummaryStatsRow = {
+  total_vaults: number
+  active_vaults: number
+  completed_vaults: number
+  failed_vaults: number
+  total_locked_capital: string | null
+  active_capital: string | null
+}
+
+export async function refreshRollupBucket(
+  bucketDateOrTimestamp: string,
+  pool: Pool = getPool(),
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO analytics_vault_daily_rollups (
+      bucket_date, total_vaults, active_vaults, completed_vaults, failed_vaults,
+      total_locked_capital, active_capital, success_rate, last_updated
+    )
+    SELECT
+      DATE(created_at) as bucket_date,
+      COUNT(*)::int,
+      SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END)::int,
+      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)::int,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END)::int,
+      COALESCE(SUM(CAST(amount AS numeric)), 0)::numeric(20,7),
+      COALESCE(SUM(CASE WHEN status = 'active' THEN CAST(amount AS numeric) ELSE 0 END), 0)::numeric(20,7),
+      CASE WHEN SUM(CASE WHEN status IN ('completed','failed') THEN 1 ELSE 0 END) = 0 THEN 0
+        ELSE (SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)::numeric
+              / SUM(CASE WHEN status IN ('completed','failed') THEN 1 ELSE 0 END)::numeric) * 100
+      END,
+      NOW()
+    FROM vaults
+    WHERE deleted_at IS NULL
+      AND DATE(created_at) = DATE($1::timestamptz)
+    GROUP BY DATE(created_at)
+    ON CONFLICT (bucket_date) DO UPDATE SET
+      total_vaults = EXCLUDED.total_vaults,
+      active_vaults = EXCLUDED.active_vaults,
+      completed_vaults = EXCLUDED.completed_vaults,
+      failed_vaults = EXCLUDED.failed_vaults,
+      total_locked_capital = EXCLUDED.total_locked_capital,
+      active_capital = EXCLUDED.active_capital,
+      success_rate = EXCLUDED.success_rate,
+      last_updated = NOW()`,
+    [bucketDateOrTimestamp],
+  )
+}
+
+const writePostgresSummary = async (
+  pool: Pool,
+  bucketDateOrTimestamp?: string,
+): Promise<void> => {
+  const { rows } = await pool.query<AnalyticsSummaryStatsRow>(`
     SELECT
       COUNT(*)::int as total_vaults,
       SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END)::int as active_vaults,
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)::int as completed_vaults,
       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END)::int as failed_vaults,
-      SUM(CAST(amount AS numeric))::float as total_locked_capital,
-      SUM(CASE WHEN status = 'active' THEN CAST(amount AS numeric) ELSE 0 END)::float as active_capital
+      COALESCE(SUM(CAST(amount AS numeric)), 0)::numeric(20,7)::text as total_locked_capital,
+      COALESCE(SUM(CASE WHEN status = 'active' THEN CAST(amount AS numeric) ELSE 0 END), 0)::numeric(20,7)::text as active_capital
     FROM vaults
+    WHERE deleted_at IS NULL
   `)
 
-  const stats = rows[0] ?? {
+  const stats: AnalyticsSummaryStatsRow = rows[0] ?? {
     total_vaults: 0, active_vaults: 0, completed_vaults: 0, failed_vaults: 0,
-    total_locked_capital: 0, active_capital: 0,
+    total_locked_capital: '0', active_capital: '0',
   }
   const successRate = stats.completed_vaults + stats.failed_vaults > 0
     ? (stats.completed_vaults / (stats.completed_vaults + stats.failed_vaults)) * 100
@@ -98,39 +150,11 @@ const writePostgresSummary = async (pool: Pool): Promise<void> => {
         success_rate = EXCLUDED.success_rate,
         last_updated = NOW()`,
     [stats.total_vaults, stats.active_vaults, stats.completed_vaults, stats.failed_vaults,
-     stats.total_locked_capital ?? 0, stats.active_capital ?? 0, successRate],
+     stats.total_locked_capital ?? '0', stats.active_capital ?? '0', successRate],
   )
 
-  await pool.query(`
-    INSERT INTO analytics_vault_daily_rollups (
-      bucket_date, total_vaults, active_vaults, completed_vaults, failed_vaults,
-      total_locked_capital, active_capital, success_rate, last_updated
-    )
-    SELECT
-      DATE(created_at) as bucket_date,
-      COUNT(*)::int,
-      SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END)::int,
-      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)::int,
-      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END)::int,
-      SUM(CAST(amount AS numeric))::numeric(20,7),
-      SUM(CASE WHEN status = 'active' THEN CAST(amount AS numeric) ELSE 0 END)::numeric(20,7),
-      CASE WHEN SUM(CASE WHEN status IN ('completed','failed') THEN 1 ELSE 0 END) = 0 THEN 0
-        ELSE (SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)::numeric
-              / SUM(CASE WHEN status IN ('completed','failed') THEN 1 ELSE 0 END)::numeric) * 100
-      END,
-      NOW()
-    FROM vaults
-    GROUP BY DATE(created_at)
-    ON CONFLICT (bucket_date) DO UPDATE SET
-      total_vaults = EXCLUDED.total_vaults,
-      active_vaults = EXCLUDED.active_vaults,
-      completed_vaults = EXCLUDED.completed_vaults,
-      failed_vaults = EXCLUDED.failed_vaults,
-      total_locked_capital = EXCLUDED.total_locked_capital,
-      active_capital = EXCLUDED.active_capital,
-      success_rate = EXCLUDED.success_rate,
-      last_updated = NOW()
-  `)
+  const bucket = bucketDateOrTimestamp ?? new Date().toISOString()
+  await refreshRollupBucket(bucket, pool)
 }
 
 export function initializeDatabase(): void {
@@ -144,10 +168,10 @@ export function closeDatabase(): void {
   void getPool().end().catch(() => undefined)
 }
 
-export async function updateAnalyticsSummary(): Promise<void> {
+export async function updateAnalyticsSummary(bucketDateOrTimestamp?: string): Promise<void> {
   const pool = getPool()
   try {
-    await writePostgresSummary(pool)
+    await writePostgresSummary(pool, bucketDateOrTimestamp)
   } catch (error) {
     console.warn('PostgreSQL analytics summary update failed:', error)
   }
@@ -222,6 +246,13 @@ export async function backfillAnalyticsStorage(): Promise<void> {
   const pool = getPool()
   await initializePostgresSchema(pool)
   await writePostgresSummary(pool)
+  const { rows } = await pool.query<{ bucket_date: string }>(
+    `SELECT DISTINCT DATE(created_at)::text AS bucket_date
+     FROM vaults WHERE deleted_at IS NULL`,
+  )
+  for (const row of rows) {
+    await refreshRollupBucket(row.bucket_date, pool)
+  }
 }
 
 export function getTimeRangeFilter(period: string): { startDate: string; endDate: string } {
