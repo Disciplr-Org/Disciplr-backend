@@ -34,6 +34,10 @@ Retention configuration supports the following environment variables:
   If unset, the per-org retention window is consulted (see below).
 - `RETENTION_PURGE_INTERVAL_MS` — frequency at which the retention scheduler enqueues per-org jobs.
 - `RETENTION_PURGE_BATCH_SIZE` — maximum number of vaults deleted per org on each retention run.
+- `OUTBOX_RETENTION_MS` — age window before processed `vault_outbox` rows are purged (default: 30 days).
+  Unprocessed rows and rows that reached `MAX_ATTEMPTS` are never purged.
+- `WEBHOOK_ATTEMPT_RETENTION_MS` — age window before old `webhook_delivery_attempts` rows are purged
+  (default: 30 days). The latest attempt per subscriber is always retained.
 
 Every retention purge also writes an audit log entry scoped to the target organization with a
 summary of deleted vault and milestone counts.
@@ -81,6 +85,7 @@ metadata.
 
 | Endpoint                                    | Required roles              |
 |---------------------------------------------|-----------------------------|
+| `POST /api/organizations`                   | authenticated user          |
 | `GET /api/organizations/:orgId/vaults`      | `owner`, `admin`, `member`  |
 | `GET /api/organizations/:orgId/analytics`   | `owner`, `admin`            |
 | `GET /api/organizations/:orgId/members`     | `owner`, `admin`, `member`  |

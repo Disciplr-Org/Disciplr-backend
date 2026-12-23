@@ -35,10 +35,12 @@ the same base path.
 | `/api/orgs` | `/api/v1/orgs` | `src/routes/orgAnalytics.ts` | JWT authentication and organization owner/admin authorization |
 | `/api/organizations` | `/api/v1/organizations` | `src/routes/orgMembers.ts` | JWT authentication and organization membership/role authorization |
 | `/api/orgs` | `/api/v1/orgs` | `src/routes/orgMembers.ts` | JWT authentication and organization membership/role authorization |
+| `/api/orgs/:orgId/api-keys/usage` | `/api/v1/orgs/:orgId/api-keys/usage` | `src/routes/apiKeys.ts` | JWT authentication and organization owner/admin authorization |
 | `/api/organizations/:orgId/graphql` | `/api/v1/organizations/:orgId/graphql` | `src/routes/graphql.ts` | JWT authentication and organization membership (admin, member, or viewer) |
 | `/api/admin` | `/api/v1/admin` | `src/routes/admin.ts` | JWT authentication and ADMIN role for every endpoint; sensitive operations may also require step-up or confirmation |
 | `/api/admin/verifiers` | `/api/v1/admin/verifiers` | `src/routes/adminVerifiers.ts` | JWT authentication and ADMIN role for every endpoint |
 | `/api/admin/webhooks` | `/api/v1/admin/webhooks` | `src/routes/adminWebhooks.ts` | JWT authentication and ADMIN role for every endpoint |
+| `/api/admin/vaults` | `/api/v1/admin/vaults` | `src/routes/adminWebhooks.ts` | JWT authentication and ADMIN role; strict rate limiting |
 | `/api/verifications` | `/api/v1/verifications` | `src/routes/verifications.ts` | JWT authentication; write/bulk operations require VERIFIER and listing requires ADMIN |
 | `/api/api-keys` | `/api/v1/api-keys` | `src/routes/apiKeys.ts` | JWT authentication for every endpoint |
 | `/api/notifications` | `/api/v1/notifications` | `src/routes/notifications.ts` | JWT authentication for every endpoint |

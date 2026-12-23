@@ -14,6 +14,8 @@
  */
 
 import express, { Router, type Express } from 'express'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 // ---------------------------------------------------------------------------
 // Helper: count how many times a path prefix is mounted as a router layer.
@@ -119,6 +121,22 @@ describe('Fixed bootstrapApp — no duplicate mounts (issue #1053)', () => {
 
   test('/api/webhooks is mounted exactly once', () => {
     expect(countMounts(app, '/api/webhooks')).toBe(1)
+  })
+})
+
+describe('Organizations route registration', () => {
+  const source = readFileSync(resolve(process.cwd(), 'src/app-bootstrap.ts'), 'utf8')
+
+  test('mounts organizationsRouter on the legacy and versioned organizations paths', () => {
+    expect(source).toContain(
+      "mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', organizationsRouter)",
+    )
+  })
+
+  test('mounts organizationsRouter before the :orgId routers', () => {
+    expect(source.indexOf('organizationsRouter)')).toBeGreaterThan(-1)
+    expect(source.indexOf('organizationsRouter)')).toBeLessThan(source.indexOf('orgVaultsRouter)'))
+    expect(source.indexOf('organizationsRouter)')).toBeLessThan(source.indexOf('orgMembersRouter)'))
   })
 })
 

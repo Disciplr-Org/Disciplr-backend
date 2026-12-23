@@ -60,6 +60,8 @@ jest.unstable_mockModule('../services/vaultExpiry.service.js', () => ({
 }))
 jest.unstable_mockModule('../services/retention.js', () => ({
   purgeSoftDeletedVaults: jest.fn().mockResolvedValue(0),
+  purgeProcessedOutbox: jest.fn().mockResolvedValue(0),
+  purgeDeliveryAttempts: jest.fn().mockResolvedValue(0),
 }))
 jest.unstable_mockModule('../lib/audit-logs.js', () => ({
   createAuditLog: jest.fn().mockResolvedValue({ id: 'audit-1' }),
