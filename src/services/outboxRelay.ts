@@ -89,6 +89,7 @@ export async function relayOutboxBatch(batchSize = 50): Promise<number> {
       .where('processed', false)
       .andWhere('attempts', '<', MAX_ATTEMPTS)
       .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
       .limit(batchSize)
       .forUpdate()
       .skipLocked()
@@ -209,6 +210,7 @@ export async function replayForVault(
   const rows = await db('vault_outbox')
     .whereRaw("payload->'data'->>'vaultId' = ?", [vaultId])
     .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
     .limit(safeLimit + 1)
     .offset(safeOffset)
 
