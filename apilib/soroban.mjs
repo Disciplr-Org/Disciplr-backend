@@ -2,9 +2,10 @@
 // creator's wallet to sign, verifies the signed XDR against the stored vault, relays it and polls the result.
 // The server never holds a user key; it only builds and relays.
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 
 const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
-const { rpc, Contract, TransactionBuilder, Address, Keypair, nativeToScVal, xdr, BASE_FEE } = sdk
+const { rpc, Contract, TransactionBuilder, Address, Keypair, nativeToScVal, scValToNative, xdr, BASE_FEE } = sdk
 
 export class OnchainError extends Error {
   constructor(message, status = 400, extra = {}) {
@@ -129,17 +130,20 @@ export const stakeArgs = (vault) => [nativeToScVal(vault.id, { type: 'string' })
  *   claim(vault_id: String, caller: Address)
  *   claim_milestone(vault_id: String, caller: Address, index: u32)
  *   withdraw(vault_id: String, creator: Address)
+ *   extend_deadline(vault_id: String, creator: Address, new_end_timestamp: u64)
  */
 export const SLASH_ARGS = ['vaultId']
 export const CLAIM_ARGS = ['vaultId', 'caller']
 export const CLAIM_MILESTONE_ARGS = ['vaultId', 'caller', 'index']
 export const WITHDRAW_ARGS = ['vaultId', 'creator']
+export const EXTEND_DEADLINE_ARGS = ['vaultId', 'creator', 'newEndTimestamp']
 
 const ARG_SHAPES = {
   slash_on_miss: SLASH_ARGS,
   claim: CLAIM_ARGS,
   claim_milestone: CLAIM_MILESTONE_ARGS,
   withdraw: WITHDRAW_ARGS,
+  extend_deadline: EXTEND_DEADLINE_ARGS,
 }
 
 /** Reject anything that is not a plain G-address (muxed M-addresses are not accepted). */
@@ -152,7 +156,7 @@ export function assertGAddress(value, field) {
 }
 
 /**
- * Pure ScVal encoder for the settlement invocations. No RPC, so it is unit-testable in isolation.
+ * Pure ScVal encoder for the contract invocations. No RPC, so it is unit-testable in isolation.
  * Returns the args in contract order.
  */
 export function buildInvocationArgs(method, args = {}) {
@@ -169,6 +173,12 @@ export function buildInvocationArgs(method, args = {}) {
       const n = Number(args.index)
       if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new OnchainError('index must be a u32', 400, { field: 'index' })
       return nativeToScVal(n, { type: 'u32' })
+    }
+    if (k === 'newEndTimestamp') {
+      let n
+      try { n = BigInt(args.newEndTimestamp) } catch { throw new OnchainError('newEndTimestamp must be a u64', 400, { field: 'newEndTimestamp' }) }
+      if (n < 0n || n > 0xffffffffffffffffn) throw new OnchainError('newEndTimestamp must be a u64', 400, { field: 'newEndTimestamp' })
+      return nativeToScVal(n, { type: 'u64' })
     }
     throw new OnchainError(`Unsupported argument ${k}`)
   })
@@ -190,6 +200,13 @@ export function expectedArgs(operation, vault, cfg, params = {}) {
   if (operation === 'withdraw') {
     return buildInvocationArgs('withdraw', { vaultId: vault.id, creator: vault.creator })
   }
+  if (operation === 'extend_deadline') {
+    return buildInvocationArgs('extend_deadline', {
+      vaultId: vault.id,
+      creator: vault.creator,
+      newEndTimestamp: params.newEndTimestamp,
+    })
+  }
   if (operation === 'claim') {
     return buildInvocationArgs('claim', { vaultId: vault.id, caller: params.caller ?? vault.creator })
   }
@@ -197,7 +214,7 @@ export function expectedArgs(operation, vault, cfg, params = {}) {
 }
 
 export function expectedSigner(operation, vault, params = {}) {
-  if (operation === 'create_vault' || operation === 'stake' || operation === 'withdraw') return vault.creator
+  if (operation === 'create_vault' || operation === 'stake' || operation === 'withdraw' || operation === 'extend_deadline') return vault.creator
   if (operation === 'claim_milestone' || operation === 'claim') return assertGAddress(params.caller ?? vault.creator, 'caller')
   if (operation === 'slash_on_miss') return assertGAddress(params.caller ?? vault.verifier, 'caller')
   throw new OnchainError(`Unsupported operation ${operation}`)
@@ -249,13 +266,52 @@ export const buildClaimMilestoneTx = (server, cfg, vault, { caller, index } = {}
 export const buildSlashTx = (server, cfg, vault, { caller } = {}) =>
   buildUnsigned(server, cfg, vault, 'slash_on_miss', { caller })
 export const buildWithdrawTx = (server, cfg, vault) => buildUnsigned(server, cfg, vault, 'withdraw')
+export const buildExtendDeadlineTx = (server, cfg, vault, { newEndDate } = {}) =>
+  buildUnsigned(server, cfg, vault, 'extend_deadline', { newEndTimestamp: seconds(newEndDate) })
+
+const sha256 = (input) => createHash('sha256').update(input).digest()
+
+function isValidSorobanAuthorization(entry, signer, cfg, invocation) {
+  try {
+    const credentials = entry.credentials()
+    if (credentials.switch().name !== 'sorobanCredentialsAddress') return false
+    const addressCredentials = credentials.address()
+    if (Address.fromScAddress(addressCredentials.address()).toString() !== signer) return false
+
+    const root = entry.rootInvocation()
+    if (root.subInvocations().length !== 0) return false
+    const authorizedFunction = root.function()
+    if (authorizedFunction.switch().name !== 'sorobanAuthorizedFunctionTypeContractFn') return false
+    const contractFunction = authorizedFunction.contractFn()
+    if (Address.fromScAddress(contractFunction.contractAddress()).toString() !== cfg.contractId) return false
+    if (contractFunction.functionName().toString() !== invocation.functionName().toString()) return false
+    const expectedArgs = invocation.args().map((arg) => arg.toXDR('base64'))
+    const signedArgs = contractFunction.args().map((arg) => arg.toXDR('base64'))
+    if (expectedArgs.length !== signedArgs.length || expectedArgs.some((arg, i) => arg !== signedArgs[i])) return false
+
+    const signatures = scValToNative(addressCredentials.signature())
+    if (!Array.isArray(signatures) || signatures.length !== 1) return false
+    const { public_key: publicKey, signature } = signatures[0]
+    if (!Buffer.from(publicKey).equals(sdk.StrKey.decodeEd25519PublicKey(signer))) return false
+    const preimage = xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(new xdr.HashIdPreimageSorobanAuthorization({
+      networkId: sha256(Buffer.from(cfg.networkPassphrase)),
+      nonce: addressCredentials.nonce(),
+      signatureExpirationLedger: addressCredentials.signatureExpirationLedger(),
+      invocation: root,
+    }))
+    return Keypair.fromPublicKey(signer).verify(sha256(preimage.toXDR()), Buffer.from(signature))
+  } catch {
+    return false
+  }
+}
 
 /**
  * Decode a client-signed XDR and prove it is exactly the expected invocation for this vault:
  * same network, source = expected signer, signed by that signer, one invoke-contract op on the configured
- * contract and function with args identical to those we would have built. Throws OnchainError(400).
+ * contract and function with args identical to those we would have built. Extra auth signers, when
+ * supplied, must have a valid signed authorization entry for that invocation. Throws OnchainError(400).
  */
-export function verifySignedTx(signedXdr, vault, operation, cfg, params = {}) {
+export function verifySignedTx(signedXdr, vault, operation, cfg, params = {}, extraAuthSigners = []) {
   let tx
   try { tx = TransactionBuilder.fromXDR(String(signedXdr), cfg.networkPassphrase) } catch { throw new OnchainError('signedXdr is not a valid transaction envelope') }
   if (tx.innerTransaction) throw new OnchainError('Fee-bump transactions are not accepted')
@@ -283,6 +339,11 @@ export function verifySignedTx(signedXdr, vault, operation, cfg, params = {}) {
   const want = expectedArgs(operation, vault, cfg, params).map((a) => a.toXDR('base64'))
   const got = inv.args().map((a) => a.toXDR('base64'))
   if (want.length !== got.length || want.some((w, i) => w !== got[i])) throw new OnchainError(`Transaction arguments do not match vault ${vault.id}`)
+  for (const authSigner of extraAuthSigners) {
+    if (!(op.auth || []).some((entry) => isValidSorobanAuthorization(entry, authSigner, cfg, inv))) {
+      throw new OnchainError(`No valid Soroban authorization for ${authSigner} and this invocation`)
+    }
+  }
   return { tx, hash: tx.hash().toString('hex') }
 }
 

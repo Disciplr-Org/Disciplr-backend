@@ -5,9 +5,9 @@ import { randomBytes } from 'node:crypto'
 import { getStore as defaultGetStore, StoreConflictError } from '../apilib/store.mjs'
 import { checkReadiness, isDatabaseUnavailable } from '../apilib/store-bootstrap.mjs'
 import { OPENAPI } from '../apilib/openapi.mjs'
-import { OnchainError, isEnabled, getConfig, getServer, buildCreateVaultTx, buildStakeTx, buildClaimMilestoneTx, buildSlashTx, buildWithdrawTx, verifySignedTx, txHashOf, submitAndWait, validateForChain } from '../apilib/soroban.mjs'
+import { OnchainError, isEnabled, getConfig, getServer, buildCreateVaultTx, buildStakeTx, buildClaimMilestoneTx, buildSlashTx, buildWithdrawTx, buildExtendDeadlineTx, verifySignedTx, txHashOf, submitAndWait, validateForChain } from '../apilib/soroban.mjs'
 import { safeCompare, expireOverdueVaults } from '../apilib/expiry.mjs'
-import { validateCreateVault } from '../apilib/validation.mjs'
+import { parseDateAsUtc, validateCreateVault } from '../apilib/validation.mjs'
 import { requestIdMiddleware } from '../apilib/log.mjs'
 import { QueryValidationError, validateStatus, validateCreator, validateVaultId } from '../apilib/query.mjs'
 import { encodeCursor, decodeCursor, parseLimit } from '../apilib/pagination.mjs'
@@ -168,6 +168,45 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
     return { error: 'milestoneId or index is required', status: 400 }
   }
 
+  const resolveExtendedDeadline = (vault, newEndDate) => {
+    if (vault.onchainStatus !== 'active' || vault.status !== 'active') {
+      return { error: 'Vault must be active on-chain to extend its deadline', status: 409 }
+    }
+    const parsedDate = parseDateAsUtc(newEndDate)
+    if (!parsedDate) return { error: 'newEndDate must be a valid date', status: 400 }
+
+    const newEndTimestamp = Math.floor(parsedDate.getTime() / 1000)
+    const currentEndTimestamp = Math.floor(new Date(vault.endDate).getTime() / 1000)
+    if (!Number.isFinite(currentEndTimestamp)) return { error: 'Vault has an invalid endDate', status: 409 }
+    if (Math.floor(Date.now() / 1000) >= currentEndTimestamp) {
+      return { error: 'The current vault deadline has passed', status: 409 }
+    }
+    if (newEndTimestamp <= currentEndTimestamp) {
+      return { error: 'newEndDate must be later than the current endDate', status: 400 }
+    }
+    if (vault.milestones.some((milestone) => Math.floor(new Date(milestone.dueDate).getTime() / 1000) > newEndTimestamp)) {
+      return { error: 'newEndDate must be on or after every milestone dueDate', status: 400 }
+    }
+    return { newEndTimestamp }
+  }
+
+  // Build the unsigned extend_deadline invocation for an active on-chain vault.
+  router.post('/vaults/:id/onchain/extend-deadline', wrap(async (req, res) => {
+    if (!isEnabled()) return bad(res, 'On-chain mode is disabled', 409)
+    const s = await getStore()
+    const v = await s.getVault(req.params.id)
+    if (!v) return bad(res, 'Vault not found', 404)
+    const resolved = resolveExtendedDeadline(v, req.body?.newEndDate)
+    if (resolved.error) return bad(res, resolved.error, resolved.status)
+    const cfg = getConfig()
+    res.json({
+      data: v,
+      onChain: await buildExtendDeadlineTx(getServer(cfg), cfg, v, {
+        newEndDate: new Date(resolved.newEndTimestamp * 1000).toISOString(),
+      }),
+    })
+  }))
+
   // Build the unsigned stake invocation for a vault whose create_vault is confirmed on-chain.
   router.post('/vaults/:id/onchain/stake', wrap(async (req, res) => {
     if (!isEnabled()) return bad(res, 'On-chain mode is disabled', 409)
@@ -217,15 +256,14 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
     res.json({ data: v, onChain: await buildWithdrawTx(getServer(cfg), cfg, v) })
   }))
 
-  // Accept a signed XDR for create_vault, stake, claim_milestone, slash_on_miss or withdraw,
-  // verify it against expectedArgs, relay it and record the real result.
+  // Accept signed XDR for supported operations, verify it against expectedArgs, relay it and record the result.
   router.post('/vaults/:id/onchain/submit', wrap(async (req, res) => {
     if (!isEnabled()) return bad(res, 'On-chain mode is disabled', 409)
     const s = await getStore()
     const v = await s.getVault(req.params.id)
     if (!v) return bad(res, 'Vault not found', 404)
     const cfg = getConfig()
-    const { signedXdr, networkPassphrase, operation: rawOp, milestoneId, index, caller } = req.body || {}
+    const { signedXdr, networkPassphrase, operation: rawOp, milestoneId, index, caller, newEndDate } = req.body || {}
     if (typeof signedXdr !== 'string' || !signedXdr) return bad(res, 'signedXdr is required')
     if (networkPassphrase !== undefined && networkPassphrase !== cfg.networkPassphrase) return bad(res, 'Network passphrase mismatch')
 
@@ -240,7 +278,7 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
     let claimedMilestone = null
     if (rawOp !== undefined) {
       const normalized = rawOp === 'slash' ? 'slash_on_miss' : rawOp
-      if (!['create_vault', 'stake', 'claim_milestone', 'slash_on_miss', 'withdraw'].includes(normalized)) {
+      if (!['create_vault', 'stake', 'claim_milestone', 'slash_on_miss', 'withdraw', 'extend_deadline'].includes(normalized)) {
         return bad(res, `Unsupported operation ${rawOp}`)
       }
       operation = normalized
@@ -250,6 +288,11 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
         if (v.onchainStatus !== 'active' || v.status !== 'active') return bad(res, `Vault must be active on-chain for ${operation}`, 409)
       }
       if (operation === 'withdraw' && v.onchainStatus !== 'active') return bad(res, 'Vault must be active on-chain to withdraw', 409)
+      if (operation === 'extend_deadline') {
+        const resolved = resolveExtendedDeadline(v, newEndDate)
+        if (resolved.error) return bad(res, resolved.error, resolved.status)
+        params.newEndTimestamp = resolved.newEndTimestamp
+      }
       if (operation === 'claim_milestone') {
         const resolved = resolveMilestoneIndex(v, { milestoneId, index })
         if (resolved.error) return bad(res, resolved.error, resolved.status)
@@ -264,16 +307,19 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
       if (!operation) return bad(res, 'Vault is already active', 409)
     }
 
-    const { tx, hash } = verifySignedTx(signedXdr, v, operation, cfg, params)
+    const extraAuthSigners = operation === 'extend_deadline' ? [v.verifier] : []
+    const { tx, hash } = verifySignedTx(signedXdr, v, operation, cfg, params, extraAuthSigners)
     const now = new Date().toISOString()
     const actType = operation === 'stake'
       ? 'stake'
       : operation === 'create_vault'
         ? 'create'
-        : operation === 'slash_on_miss'
-          ? 'redirect'
-          : 'release'
-    const actAmount = claimedMilestone ? claimedMilestone.amount : v.amount
+        : operation === 'extend_deadline'
+          ? 'deadline_extended'
+          : operation === 'slash_on_miss'
+            ? 'redirect'
+            : 'release'
+    const actAmount = operation === 'extend_deadline' ? '0' : claimedMilestone ? claimedMilestone.amount : v.amount
     const act = existing || await s.addActivity({ id: crypto.randomUUID(), type: actType, vaultId: v.id, amount: actAmount, status: 'pending', hash, memo: `${operation} submitted`, ledger: null, createdAt: now })
     const r = await submitAndWait(getServer(cfg), tx, hash, { resume: !!existing, timeoutMs: Number(process.env.SOROBAN_POLL_TIMEOUT_MS) || 30000, intervalMs: Number(process.env.SOROBAN_POLL_INTERVAL_MS) || 1000 })
     if (r.status === 'PENDING') return res.status(202).json({ data: v, activity: act })
@@ -300,6 +346,10 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
       } else if (operation === 'withdraw') {
         act.memo = 'Vault withdrawn on-chain'
         v.status = 'completed'
+      } else if (operation === 'extend_deadline') {
+        act.memo = 'Vault deadline extended on-chain'
+        v.endDate = new Date(params.newEndTimestamp * 1000).toISOString()
+        v.updatedAt = now
       }
       await s.saveActivity(act); await s.saveVault(v)
       return res.json({ data: v, activity: act })
@@ -522,6 +572,7 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/onchain\/claim-milestone\/?$/, allow: 'POST' },
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/onchain\/slash\/?$/, allow: 'POST' },
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/onchain\/withdraw\/?$/, allow: 'POST' },
+    { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/onchain\/extend-deadline\/?$/, allow: 'POST' },
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/milestones\/[^\/]+\/evidence\/?$/, allow: 'POST' },
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/milestones\/[^\/]+\/validate\/?$/, allow: 'POST' },
     { pattern: /^\/api(?:\/v1)?\/vaults\/[^\/]+\/fail\/?$/, allow: 'POST' },

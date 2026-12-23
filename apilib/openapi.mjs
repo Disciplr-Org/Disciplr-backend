@@ -590,10 +590,41 @@ export const OPENAPI = {
         },
       },
     },
+    '/vaults/{id}/onchain/extend-deadline': {
+      post: {
+        operationId: 'buildOnchainExtendDeadline',
+        summary: 'Build an unsigned extend_deadline XDR for joint creator and verifier authorization on an active on-chain vault',
+        description: 'The verifier must authorize its SorobanAuthorizationEntry with the Stellar SDK authorizeEntry helper before the creator signs the transaction envelope. The signed XDR and newEndDate are then submitted to /vaults/{id}/onchain/submit.',
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Unique vault ID' },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['newEndDate'],
+                properties: {
+                  newEndDate: { type: 'string', format: 'date-time', description: 'New deadline, strictly later than the current endDate and on or after every milestone dueDate' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: onchainResult('Vault and {onChain: {xdr, networkPassphrase, operation}}; simulated auth entries include creator and verifier'),
+          400: err,
+          404: err,
+          409: err,
+          503: unavailable,
+        },
+      },
+    },
     '/vaults/{id}/onchain/submit': {
       post: {
         operationId: 'submitOnchainTransaction',
-        summary: 'Submit a signed create_vault, stake, claim_milestone, slash_on_miss or withdraw XDR; verified against expectedArgs, relayed, and recorded with the real hash and ledger. Idempotent by tx hash. 202 = still pending, 422 = failed on-chain',
+        summary: 'Submit a signed on-chain operation XDR; extend_deadline additionally requires verifier Soroban authorization. Verified against expectedArgs, relayed, and recorded with the real hash and ledger. Idempotent by tx hash. 202 = still pending, 422 = failed on-chain',
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Unique vault ID' },
         ],
@@ -607,10 +638,11 @@ export const OPENAPI = {
                 properties: {
                   signedXdr: { type: 'string' },
                   networkPassphrase: { type: 'string' },
-                  operation: { type: 'string', enum: ['create_vault', 'stake', 'claim_milestone', 'slash_on_miss', 'slash', 'withdraw'] },
+                  operation: { type: 'string', enum: ['create_vault', 'stake', 'claim_milestone', 'slash_on_miss', 'slash', 'withdraw', 'extend_deadline'] },
                   milestoneId: { type: 'string' },
                   index: { type: 'integer', minimum: 0 },
                   caller: { $ref: '#/components/schemas/StellarAddress' },
+                  newEndDate: { type: 'string', format: 'date-time', description: 'Required with operation=extend_deadline; must match the date in the signed XDR' },
                 },
               },
             },
@@ -842,7 +874,7 @@ export const OPENAPI = {
         additionalProperties: false,
         properties: {
           id: { type: 'string', example: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' },
-          type: { type: 'string', enum: ['create', 'validate', 'release', 'redirect', 'stake', 'evidence'], example: 'create' },
+          type: { type: 'string', enum: ['create', 'validate', 'release', 'redirect', 'stake', 'evidence', 'deadline_extended'], example: 'create' },
           vaultId: { type: 'string', example: 'vault-demo-001' },
           amount: { $ref: '#/components/schemas/Amount' },
           status: { type: 'string', enum: ['pending', 'confirmed', 'failed', 'simulated'], example: 'confirmed' },
