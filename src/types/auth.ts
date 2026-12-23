@@ -41,6 +41,7 @@ export interface ApiKeyRecord {
 export interface JWTPayload {
   userId: string
   role: UserRole
+  walletAddress?: string
   email?: string
   jti?: string
   isEnterprise?: boolean

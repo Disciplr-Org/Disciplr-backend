@@ -81,6 +81,9 @@ const resolveActorUserId = (req: Request): string | null =>
 const NETWORK_RE = /^(mainnet|testnet|devnet)$/i
 const WALLET_RE = /^0x[a-fA-F0-9]{40}$/i
 
+// x-wallet-address is a client hint only: it is format-checked to surface
+// disconnected-wallet errors, but it never grants access. Authorization relies
+// on the verified JWT/API-key identity in req.user / req.apiKeyAuth.
 const requireWalletIdentity = (req: Request, res: Response, next: NextFunction): void => {
   const wallet = req.header('x-wallet-address')
   if (!wallet || !WALLET_RE.test(wallet)) {

@@ -24,6 +24,7 @@ import { AppError } from '../middleware/errorHandler.js'
 import { queryParser } from '../middleware/queryParser.js'
 import { etagMatches } from '../utils/etag.js'
 import type { PersistedVault, VaultCreateResponse } from '../types/vaults.js'
+import { DISPUTE_RESOLUTION_TARGETS, type DisputeResolutionTarget } from '../types/vault.js'
 import { requireVaultReadAccess, resolveVaultActor } from '../services/vaultAccess.js'
 
 export const vaultsRouter = Router()
@@ -397,9 +398,6 @@ vaultsRouter.post('/:id/dispute', authenticate, requireAdmin, requireValidVaultI
   res.status(200).json({ message: 'Vault placed into disputed state', id: req.params.id })
 })
 
-const DISPUTE_RESOLUTION_TARGETS = ['active', 'completed', 'failed'] as const
-type DisputeResolutionTarget = (typeof DISPUTE_RESOLUTION_TARGETS)[number]
-
 const isDisputeResolutionTarget = (value: unknown): value is DisputeResolutionTarget =>
   typeof value === 'string' && (DISPUTE_RESOLUTION_TARGETS as readonly string[]).includes(value)
 
@@ -445,9 +443,11 @@ vaultsRouter.get('/user/:address', authenticate, requireScopes(ApiScope.ReadVaul
     actor.role === UserRole.ADMIN ||
     actor.role === 'ADMIN' ||
     actor.role?.toUpperCase() === 'ADMIN'
+  // Self is derived from verified JWT claims or an API key bound to the user;
+  // the client-supplied x-wallet-address header never grants access.
   const isSelf =
-    actor.userId === address ||
-    actor.walletAddress === address ||
+    req.user?.userId === address ||
+    req.user?.walletAddress === address ||
     req.apiKeyAuth?.userId === address
 
   if (!isAdmin && !isSelf) {

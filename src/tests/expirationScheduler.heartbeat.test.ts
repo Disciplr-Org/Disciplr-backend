@@ -74,8 +74,16 @@ const mockJobSystem = {
 
 // ─── Import subject ──────────────────────────────────────────────────────────
 
-const { startExpirationChecker, stopExpirationChecker } = await import('./../services/expirationScheduler.js')
+const {
+  startExpirationChecker,
+  stopExpirationChecker,
+  startCohortRefreshScheduler,
+  stopCohortRefreshScheduler,
+  checkCohortRefreshJob,
+} = await import('./../services/expirationScheduler.js')
 const { healthService } = await import('./../services/healthService.js')
+const { setPgPoolForTest } = await import('./../db/pool.js')
+const { jobNameToAdvisoryLockKey } = await import('./../db/advisoryLock.js')
 
 // Helper to flush promises
 // setImmediate is not faked (see useFakeTimers below), so this drains the
@@ -159,5 +167,124 @@ describe('expirationScheduler and healthService heartbeat integration', () => {
     expect(result.status).toBe('ok')
     expect(result.details.expirationScheduler).toBeDefined()
     expect(result.details.expirationScheduler.status).toBe('up')
+  })
+})
+
+describe('startCohortRefreshScheduler advisory lock', () => {
+  const expectedLockKeys = jobNameToAdvisoryLockKey('vault_cohort_refresh_job')
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
+  })
+
+  afterEach(() => {
+    stopCohortRefreshScheduler()
+    setPgPoolForTest(null)
+    jest.useRealTimers()
+  })
+
+  it('acquires lock, runs REFRESH CONCURRENTLY, writes heartbeat, and unlocks on the same client', async () => {
+    const query = jest.fn<any>(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) {
+        return { rows: [{ acquired: true }] }
+      }
+      return { rows: [] }
+    })
+    const release = jest.fn()
+    const mockPool = {
+      connect: jest.fn<any>().mockResolvedValue({ query, release }),
+    }
+    setPgPoolForTest(mockPool as any)
+
+    startCohortRefreshScheduler(3_600_000)
+    await flushPromises()
+
+    expect(mockPool.connect).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      'SELECT pg_try_advisory_lock($1, $2) AS acquired',
+      expectedLockKeys,
+    )
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      'REFRESH MATERIALIZED VIEW CONCURRENTLY vault_cohort_retention',
+    )
+    expect(query).toHaveBeenNthCalledWith(
+      3,
+      'SELECT pg_advisory_unlock($1, $2)',
+      expectedLockKeys,
+    )
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(mockKnexIndex).toHaveBeenCalledWith('scheduler_heartbeats')
+    expect(mockKnexIndexChain.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'vault_cohort_refresh_job',
+        last_run_at: expect.any(Date),
+      }),
+    )
+    expect(checkCohortRefreshJob()).toEqual({ healthy: true, error: null })
+  })
+
+  it('skips refresh without touching health or heartbeats when lock is not acquired', async () => {
+    const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {})
+    const query = jest.fn<any>(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) {
+        return { rows: [{ acquired: false }] }
+      }
+      return { rows: [] }
+    })
+    const release = jest.fn()
+    const mockPool = {
+      connect: jest.fn<any>().mockResolvedValue({ query, release }),
+    }
+    setPgPoolForTest(mockPool as any)
+
+    startCohortRefreshScheduler(3_600_000)
+    await flushPromises()
+
+    expect(mockPool.connect).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledWith(
+      'SELECT pg_try_advisory_lock($1, $2) AS acquired',
+      expectedLockKeys,
+    )
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(mockKnexIndex).not.toHaveBeenCalledWith('scheduler_heartbeats')
+    expect(checkCohortRefreshJob().healthy).toBe(true)
+    expect(debugSpy).toHaveBeenCalledTimes(1)
+    debugSpy.mockRestore()
+  })
+
+  it('still releases the advisory lock when refresh fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const query = jest.fn<any>(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) {
+        return { rows: [{ acquired: true }] }
+      }
+      if (sql.includes('REFRESH MATERIALIZED VIEW')) {
+        throw new Error('concurrent refresh failed')
+      }
+      return { rows: [] }
+    })
+    const release = jest.fn()
+    const mockPool = {
+      connect: jest.fn<any>().mockResolvedValue({ query, release }),
+    }
+    setPgPoolForTest(mockPool as any)
+
+    startCohortRefreshScheduler(3_600_000)
+    await flushPromises()
+
+    expect(query).toHaveBeenCalledWith(
+      'SELECT pg_advisory_unlock($1, $2)',
+      expectedLockKeys,
+    )
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(checkCohortRefreshJob()).toEqual({
+      healthy: false,
+      error: 'concurrent refresh failed',
+    })
+    errorSpy.mockRestore()
   })
 })

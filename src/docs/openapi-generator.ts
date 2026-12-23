@@ -4,7 +4,14 @@ import {
   extendZodWithOpenApi,
 } from '@asteasolutions/zod-to-openapi'
 import { z } from 'zod'
-import { registerSchema, loginSchema } from '../lib/validation.js'
+import {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  logoutSchema,
+  userRoleUpdateSchema,
+  webauthnAssertSchema,
+} from '../lib/validation.js'
 import { ApiScope } from '../types/auth.js'
 import {
   apiKeyIdParamSchema,
@@ -12,6 +19,7 @@ import {
   oauthTokenRequestSchema,
 } from '../lib/apiCredentialSchemas.js'
 import { milestoneSchema } from '../services/vaultValidation.js'
+import { DISPUTE_RESOLUTION_TARGETS } from '../types/vault.js'
 
 extendZodWithOpenApi(z)
 
@@ -169,6 +177,189 @@ registry.registerPath({
   },
 })
 
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/refresh',
+  operationId: 'refreshAuthToken',
+  summary: 'Rotate a refresh token',
+  description:
+    'Exchanges a valid refresh token for a new access/refresh token pair. Presenting a reused or ' +
+    'revoked refresh token triggers refresh-token family revocation and returns 401.',
+  tags: ['Auth'],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: refreshSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Token pair rotated',
+      z.object({ accessToken: z.string(), refreshToken: z.string() }),
+    ),
+    400: jsonResponse('Request validation failed', ErrorEnvelope),
+    401: jsonResponse(
+      'Invalid, expired, reused, or revoked refresh token; the whole refresh-token family is revoked',
+      ErrorEnvelope,
+    ),
+    429: jsonResponse('Request rate limit exceeded', ErrorEnvelope),
+    503: jsonResponse('Database operation failed', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/logout',
+  operationId: 'logoutAuthSession',
+  summary: 'Log out the current session',
+  description:
+    'Revokes the current access-token session and, when a refreshToken is supplied, its refresh-token family. ' +
+    'Repeating the request is safe.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    body: {
+      required: false,
+      content: { 'application/json': { schema: logoutSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Successfully logged out', z.object({ message: z.string() })),
+    400: jsonResponse('Request validation failed', ErrorEnvelope),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/logout-all',
+  operationId: 'logoutAllAuthSessions',
+  summary: 'Log out all sessions for the current user',
+  description: 'Revokes every access-token session and refresh token owned by the authenticated user.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse('Successfully logged out from all devices', z.object({ message: z.string() })),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/webauthn/challenge',
+  operationId: 'createWebAuthnStepUpChallenge',
+  summary: 'Issue a WebAuthn step-up challenge',
+  description:
+    'Issues a single-use UUID nonce for step-up authentication. Submit it with a WebAuthn assertion ' +
+    'to receive an X-Step-Up-Session-Id for step-up-protected routes.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse(
+      'Step-up challenge issued',
+      z.object({
+        nonce: z.string().uuid(),
+        expiresAt: z.number().int().describe('Challenge expiry as epoch milliseconds'),
+        ttlSeconds: z.number().int(),
+        challenge: z.literal('webauthn-step-up'),
+      }),
+    ),
+    401: jsonResponse('Missing, invalid, or expired bearer token', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/webauthn/assert',
+  operationId: 'verifyWebAuthnStepUpAssertion',
+  summary: 'Verify a WebAuthn step-up assertion',
+  description:
+    'Validates the assertion against webauthnAssertSchema: `nonce` must be a UUID; `credentialId` must be ' +
+    '16–1024 characters matching `^[A-Za-z0-9_-]+$`; `publicKey` must be 1–8192 characters.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: webauthnAssertSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Assertion accepted', z.object({ success: z.literal(true) })),
+    400: jsonResponse('Missing WebAuthn assertion data', ErrorEnvelope),
+    401: jsonResponse('Missing bearer token or invalid/expired step-up assertion', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/auth/users/{id}/role',
+  operationId: 'updateUserRoleWithStepUp',
+  summary: 'Change another user’s role (admin only, step-up required)',
+  description:
+    'Admin-only. Requires a valid step-up session via the `X-Step-Up-Session-Id` header (or `stepUpSessionId` ' +
+    'in the JSON body). Only changes are audited; requesting the role the user already has is a no-op that ' +
+    'returns 200 with `idempotent: true` and `auditLogId: null`.',
+  tags: ['Auth'],
+  security: [{ bearerAuth: [] }],
+  parameters: [
+    {
+      name: 'id',
+      in: 'path',
+      required: true,
+      schema: { type: 'string', format: 'uuid' },
+      description: 'Target user id (must not be the caller)',
+    },
+    {
+      name: 'X-Step-Up-Session-Id',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' },
+      description:
+        'Step-up session id from POST /api/auth/webauthn/assert. Read by requireStepUp; may alternatively be ' +
+        'supplied as `stepUpSessionId` in the JSON body. Missing or invalid step-up returns 401 with ' +
+        '`stepUpRequired: true`.',
+    },
+  ],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: userRoleUpdateSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Role updated, or unchanged no-op (`idempotent: true`, `auditLogId: null`)',
+      z.object({
+        user: z.object({
+          id: z.string(),
+          role: z.enum(['USER', 'VERIFIER', 'ADMIN']),
+          lastLoginAt: z.string().nullable(),
+        }),
+        auditLogId: z.string().nullable(),
+        idempotent: z.literal(true).optional(),
+      }),
+    ),
+    400: jsonResponse(
+      'Invalid id or role, attempt to change own role, or concurrent role modification',
+      ErrorEnvelope,
+    ),
+    401: jsonResponse(
+      'Missing/invalid bearer token or step-up authentication required (`stepUpRequired: true`)',
+      z.union([
+        z.object({
+          error: z.string(),
+          challenge: z.string(),
+          stepUpRequired: z.literal(true),
+        }),
+        ErrorEnvelope,
+      ]),
+    ),
+    403: jsonResponse('Admin role required', ErrorEnvelope),
+    404: jsonResponse('Target user not found', ErrorEnvelope),
+  },
+})
+
 // Vaults
 registry.registerPath({
   method: 'get',
@@ -218,6 +409,230 @@ registry.registerPath({
       description: 'Vault created',
       content: { 'application/json': { schema: z.any() } },
     },
+  },
+})
+
+// Vault detail, update, timeline, cancel, dispute and user routes
+const vaultIdPathParameter = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, format: 'uuid' },
+  description: 'Vault identifier',
+}
+const ifNoneMatchHeader = {
+  name: 'If-None-Match',
+  in: 'header' as const,
+  required: false,
+  schema: { type: 'string' as const },
+  description: 'ETag previously returned by GET /api/vaults/{id}; a matching value returns 304.',
+}
+const xVaultRevisionHeader = {
+  name: 'X-Vault-Revision',
+  in: 'header' as const,
+  required: true,
+  schema: { type: 'string' as const },
+  description: 'Current vault revision used for optimistic concurrency control.',
+}
+const VaultStringErrorSchema = z.object({ error: z.string() })
+const vaultStringError = (description: string) => jsonResponse(description, VaultStringErrorSchema)
+const vaultError = jsonResponse('Request failed', ErrorEnvelope)
+const VaultUpdateRequestSchema = z.object({
+  amount: z.string().optional(),
+  startDate: z.string().datetime().optional(),
+  endDate: z.string().datetime().optional(),
+  verifier: z.string().optional(),
+  successDestination: z.string().optional(),
+  failureDestination: z.string().optional(),
+  creator: z.string().optional(),
+  status: z.enum(['draft', 'active', 'completed', 'failed', 'cancelled', 'disputed']).optional(),
+})
+const DisputeResolutionRequestSchema = z.object({
+  target: z.enum(DISPUTE_RESOLUTION_TARGETS),
+})
+const VaultTimelineItemSchema = z.object({
+  timestamp: z.string().datetime(),
+  data: z.record(z.string(), z.unknown()),
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/{id}',
+  operationId: 'getVaultById',
+  summary: 'Get a vault by ID',
+  description:
+    'Returns the vault and an ETag header. Send the ETag back in If-None-Match to receive 304 when unchanged. ' +
+    'Returns 404 when the caller cannot read the vault.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter, ifNoneMatchHeader],
+  responses: {
+    200: {
+      description: 'Vault details',
+      headers: {
+        ETag: {
+          description: 'Opaque validator for the current vault state.',
+          schema: { type: 'string' },
+        },
+      },
+      content: { 'application/json': { schema: VaultSchema } },
+    },
+    304: {
+      description: 'Not modified; the If-None-Match validator matches the current ETag',
+    },
+    400: vaultError,
+    401: vaultError,
+    404: vaultStringError('Vault not found or not readable by the caller'),
+    500: vaultStringError('Failed to fetch vault'),
+  },
+})
+
+registry.registerPath({
+  method: 'patch',
+  path: '/api/vaults/{id}',
+  operationId: 'updateVaultById',
+  summary: 'Update a vault with optimistic locking',
+  description: 'Requires the current revision in X-Vault-Revision. Returns 409 when the revision is stale.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter, xVaultRevisionHeader],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: VaultUpdateRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Vault updated', VaultSchema),
+    400: vaultStringError('Missing X-Vault-Revision header, invalid vault id or invalid update payload'),
+    401: vaultError,
+    409: vaultStringError('Vault update conflict'),
+    500: vaultStringError('Failed to update vault'),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/{id}/timeline',
+  operationId: 'getVaultTimeline',
+  summary: 'Get the audit and transaction timeline for a vault',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault timeline',
+      z.object({ timeline: z.array(VaultTimelineItemSchema) }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    404: vaultStringError('Vault not found or not readable by the caller'),
+    500: vaultError,
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/cancel',
+  operationId: 'cancelVault',
+  summary: 'Cancel a draft or active vault',
+  description: 'Only the vault creator or an admin can cancel. Cancelling an already cancelled vault is idempotent.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault cancelled',
+      z.object({
+        message: z.string(),
+        id: z.string().uuid(),
+        idempotent: z.boolean().optional(),
+        vault: VaultSchema.optional(),
+      }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    403: vaultError,
+    404: vaultError,
+    409: vaultError,
+    500: vaultError,
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/dispute',
+  operationId: 'disputeVault',
+  summary: 'Place an active vault into disputed state',
+  description: 'Admin-only. Blocks slash and claim until the dispute is resolved.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault placed into disputed state',
+      z.object({ message: z.string(), id: z.string().uuid() }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    403: vaultError,
+    404: vaultStringError('Vault not found'),
+    409: vaultStringError('Vault cannot be disputed in its current state'),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/resolve-dispute',
+  operationId: 'resolveVaultDispute',
+  summary: 'Resolve a disputed vault',
+  description: 'Admin-only. Transitions a disputed vault to the requested target status.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: DisputeResolutionRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Vault dispute resolved',
+      z.object({ message: z.string(), id: z.string().uuid(), status: z.enum(DISPUTE_RESOLUTION_TARGETS) }),
+    ),
+    400: vaultStringError('Invalid target or invalid vault id'),
+    401: vaultError,
+    403: vaultError,
+    404: vaultStringError('Vault not found'),
+    409: vaultStringError('Vault is not in disputed state'),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/user/{address}',
+  operationId: 'getUserVaults',
+  summary: "List a user's vaults",
+  description:
+    'Admin-only or self-only. The address must be a valid Stellar G or M public key; non-self callers receive 403.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [
+    {
+      name: 'address',
+      in: 'path' as const,
+      required: true,
+      schema: { type: 'string' as const },
+      description: 'Stellar G or M public key of the user',
+    },
+  ],
+  responses: {
+    200: jsonResponse('Vaults belonging to the user', z.array(VaultSchema)),
+    400: vaultError,
+    401: vaultError,
+    403: vaultStringError('Caller is not the user and not an admin'),
+    500: vaultStringError('Failed to fetch user vaults'),
   },
 })
 
@@ -2344,6 +2759,395 @@ registry.registerPath({
   },
 })
 
+// ==================== ORG MEMBERS & INVITATIONS ====================
+// Routes from src/routes/orgMembers.ts, mounted at /api/organizations
+// (aliases: /api/orgs, /api/v1/organizations, /api/v1/orgs).
+// Bodies mirror the inline validation in the router (it does not use zod yet).
+
+const OrgMemberRole = z.enum(['owner', 'admin', 'member'])
+
+const OrgMemberSchema = registry.register(
+  'OrgMember',
+  z.object({
+    id: z.string(),
+    user_id: z.string(),
+    organization_id: z.string(),
+    team_id: z.string().nullable().optional(),
+    role: OrgMemberRole.openapi({ description: 'Organization role' }),
+    created_at: z.string().datetime().optional(),
+    updated_at: z.string().datetime().optional(),
+  }),
+)
+
+const OrgMemberErrorResponse = z.union([ErrorEnvelope, OrgErrorResponse])
+
+const orgMemberError = (description: string) => ({
+  description,
+  content: { 'application/json': { schema: OrgMemberErrorResponse } },
+})
+
+const INVITATION_ID_PARAM = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, example: 'inv_123' },
+  description: 'Invitation identifier',
+}
+
+const ORG_MEMBER_USER_ID_PARAM = {
+  name: 'userId',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, example: 'user_123' },
+  description: 'User identifier of the member',
+}
+
+const ORG_MEMBER_ALIAS_NOTE =
+  'Also mounted under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs` prefixes.'
+
+const orgMemberSecurity = [{ bearerAuth: [] }]
+
+const AddOrgMemberRequestSchema = registry.register(
+  'AddOrgMemberRequest',
+  z.object({
+    userId: z.string().min(1).openapi({ description: 'User to add to the organization' }),
+    role: OrgMemberRole.optional().openapi({
+      description: 'Role to assign; defaults to `member` when omitted or invalid',
+      default: 'member',
+    }),
+  }),
+)
+
+const ChangeOrgMemberRoleRequestSchema = registry.register(
+  'ChangeOrgMemberRoleRequest',
+  z.object({
+    role: OrgMemberRole.openapi({ description: 'New role for the member' }),
+  }),
+)
+
+const TransferOrgOwnershipRequestSchema = registry.register(
+  'TransferOrgOwnershipRequest',
+  z.object({
+    newOwnerId: z.string().min(1).openapi({ description: 'Existing member to promote to owner' }),
+  }),
+)
+
+const CreateOrgInvitationRequestSchema = registry.register(
+  'CreateOrgInvitationRequest',
+  z.object({
+    email: z.string().email().openapi({ description: 'Invitee email address' }),
+    role: OrgMemberRole.optional().openapi({
+      description: 'Role stored on the invitation; defaults to `member`',
+      default: 'member',
+    }),
+  }),
+)
+
+const AcceptOrgInvitationRequestSchema = registry.register(
+  'AcceptOrgInvitationRequest',
+  z.object({
+    token: z.string().min(1).openapi({ description: 'Raw one-time invitation token' }),
+    userId: z.string().min(1).openapi({ description: 'User accepting the invitation' }),
+  }),
+)
+
+const OrgMemberMutationResponseSchema = registry.register(
+  'OrgMemberMutationResponse',
+  z.object({
+    orgId: z.string(),
+    userId: z.string(),
+    role: OrgMemberRole,
+  }),
+)
+
+const OrgInvitationResponseSchema = registry.register(
+  'OrgInvitationResponse',
+  z.object({
+    id: z.string(),
+    orgId: z.string(),
+    email: z.string(),
+    role: OrgMemberRole,
+    expiresAt: z.string().datetime(),
+    token: z.string().openapi({ description: 'Raw one-time token; returned only on create/resend' }),
+  }),
+)
+
+const OrgInvitationRevokedResponseSchema = registry.register(
+  'OrgInvitationRevokedResponse',
+  z.object({
+    id: z.string(),
+    orgId: z.string(),
+    email: z.string(),
+    revokedAt: z.string().datetime().nullable(),
+  }),
+)
+
+// GET /api/organizations/:orgId/members
+registry.registerPath({
+  method: 'get',
+  path: '/api/organizations/{orgId}/members',
+  operationId: 'listOrgMembers',
+  summary: 'List organization members',
+  description:
+    `Requires an authenticated caller with org role owner, admin or member (requireOrgAccess('owner', 'admin', 'member')). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [
+    ORG_ID_PARAM,
+    PAGE_PARAM,
+    PAGE_SIZE_PARAM,
+  ],
+  responses: {
+    200: {
+      description: 'Paginated organization membership roster',
+      content: {
+        'application/json': {
+          schema: z.object({
+            members: z.array(OrgMemberSchema),
+            pagination: z.object({
+              page: z.number().int(),
+              pageSize: z.number().int(),
+              total: z.number().int(),
+              totalPages: z.number().int(),
+            }),
+          }),
+        },
+      },
+    },
+    400: orgMemberError('Invalid page or pageSize'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Caller is not a member of the organization'),
+    404: orgMemberError('Organization not found'),
+    500: orgMemberError('Failed to list members'),
+  },
+})
+
+// POST /api/organizations/:orgId/members
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/members',
+  operationId: 'addOrgMember',
+  summary: 'Add an organization member',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: AddOrgMemberRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Member added', OrgMemberMutationResponseSchema),
+    400: orgMemberError('userId is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization not found'),
+    409: orgMemberError('Conflict: user is already a member or membership could not be created'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// DELETE /api/organizations/:orgId/members/:userId
+registry.registerPath({
+  method: 'delete',
+  path: '/api/organizations/{orgId}/members/{userId}',
+  operationId: 'removeOrgMember',
+  summary: 'Remove an organization member',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Removing the last admin/owner is rejected. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, ORG_MEMBER_USER_ID_PARAM],
+  responses: {
+    200: {
+      description: 'Member removed',
+      content: {
+        'application/json': {
+          schema: z.object({
+            message: z.string().openapi({ example: 'Member removed.' }),
+            orgId: z.string(),
+            userId: z.string(),
+          }),
+        },
+      },
+    },
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization or membership not found'),
+    409: orgMemberError('Conflict: LastAdminError — cannot remove the last admin/owner of the organization'),
+    422: orgMemberError('Unprocessable: LastAdminError or last-owner protection (current router mapping)'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// PATCH /api/organizations/:orgId/members/:userId/role
+registry.registerPath({
+  method: 'patch',
+  path: '/api/organizations/{orgId}/members/{userId}/role',
+  operationId: 'changeOrgMemberRole',
+  summary: 'Change an organization member role',
+  description:
+    `Requires an authenticated caller with org role owner (requireOrgAccess('owner')). Demoting the last owner or last admin is rejected. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, ORG_MEMBER_USER_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: ChangeOrgMemberRoleRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Member role updated', OrgMemberMutationResponseSchema),
+    400: orgMemberError('role must be one of: owner, admin, member'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner role required'),
+    404: orgMemberError('Organization or membership not found'),
+    409: orgMemberError('Conflict: LastAdminError — cannot demote the last admin/owner of the organization'),
+    422: orgMemberError('Unprocessable: LastAdminError or last-owner protection (current router mapping)'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// POST /api/organizations/:orgId/transfer-ownership
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/transfer-ownership',
+  operationId: 'transferOrgOwnership',
+  summary: 'Transfer organization ownership',
+  description:
+    `Requires an authenticated caller with org role owner (requireOrgAccess('owner')). Promotes the target member to owner and demotes the caller to admin. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: TransferOrgOwnershipRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Ownership transferred',
+      content: {
+        'application/json': {
+          schema: z.object({
+            message: z.string().openapi({ example: 'Ownership transferred.' }),
+            orgId: z.string(),
+            newOwnerId: z.string(),
+          }),
+        },
+      },
+    },
+    400: orgMemberError('newOwnerId is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner role required'),
+    404: orgMemberError('Organization not found'),
+    422: orgMemberError('Caller is not an owner or target user is not a member of the organization'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations',
+  operationId: 'createOrgInvitation',
+  summary: 'Create an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Issues a one-time token valid for 7 days; the raw token is returned only here and on resend. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: CreateOrgInvitationRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Invitation created', OrgInvitationResponseSchema),
+    400: orgMemberError('A valid email is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization not found'),
+    500: orgMemberError('Failed to create invitation'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations/:id/resend
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations/{id}/resend',
+  operationId: 'resendOrgInvitation',
+  summary: 'Resend an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Issues a fresh token and expiry for a pending invitation; accepted invitations cannot be resent. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, INVITATION_ID_PARAM],
+  responses: {
+    200: jsonResponse('Invitation resent with a fresh token', OrgInvitationResponseSchema),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Invitation not found (InvitationNotFoundError)'),
+    409: orgMemberError('Accepted invitation cannot be resent (InvitationAcceptedError)'),
+    500: orgMemberError('Failed to resend invitation'),
+  },
+})
+
+// DELETE /api/organizations/:orgId/invitations/:id
+registry.registerPath({
+  method: 'delete',
+  path: '/api/organizations/{orgId}/invitations/{id}',
+  operationId: 'revokeOrgInvitation',
+  summary: 'Revoke an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Revokes a pending invitation; accepted invitations are immutable. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, INVITATION_ID_PARAM],
+  responses: {
+    200: jsonResponse('Invitation revoked', OrgInvitationRevokedResponseSchema),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Invitation not found (InvitationNotFoundError)'),
+    409: orgMemberError('Accepted invitation cannot be revoked (InvitationAcceptedError)'),
+    500: orgMemberError('Failed to revoke invitation'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations/accept
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations/accept',
+  operationId: 'acceptOrgInvitation',
+  summary: 'Accept an organization invitation',
+  description:
+    `Accepts an invitation using the raw token and userId in the body; the role is taken from the stored invitation. No requireOrgAccess/requireOrgRole check is applied by the router (token-based acceptance). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: AcceptOrgInvitationRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Invitation accepted', OrgMemberMutationResponseSchema),
+    400: orgMemberError('token and userId are required, or invitation token is invalid or expired'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Forbidden — no org-role requirement is enforced on this route'),
+    404: orgMemberError('Organization not found'),
+    409: orgMemberError('Invitation already accepted or membership already exists'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
 // API key management and OAuth token exchange.
 const apiKeyMetadata = registry.register('ApiKeyMetadata', z.object({
   id: z.string().uuid(),
@@ -2505,6 +3309,98 @@ registerApiKeyPath({
     413: payloadTooLarge,
     429: rateLimited,
   },
+})
+
+const apiKeyUsageOperation = {
+  method: 'get' as const,
+  path: '/api/orgs/{orgId}/api-keys/usage',
+  operationId: 'getOrgApiKeyUsage',
+  summary: 'Get API key usage for an organization',
+  tags: ['API Keys'],
+  security: [{ bearerAuth: [] }],
+  servers: [{ url: '/' }],
+  request: {
+    params: z.object({ orgId: z.string().uuid() }),
+  },
+  responses: {
+    200: jsonResponse('API key usage metrics for the organization', z.object({
+      usage: z.array(z.object({
+        id: z.string(),
+        label: z.string(),
+        scopes: z.array(z.nativeEnum(ApiScope)),
+        createdAt: z.string().datetime(),
+        revokedAt: z.string().datetime().nullable(),
+        expiresAt: z.string().datetime().nullable(),
+        lastUsedAt: z.string().datetime().nullable(),
+        requestCount: z.number().int(),
+        lastIp: z.string().nullable(),
+      })),
+    })),
+    401: unauthorized,
+    403: jsonResponse('Caller is not an organization owner or admin', ErrorEnvelope),
+    404: jsonResponse('Organization not found', ErrorEnvelope),
+    500: unexpectedError,
+  },
+}
+
+registry.registerPath({
+  ...apiKeyUsageOperation,
+  operationId: `${apiKeyUsageOperation.operationId}Legacy`,
+  deprecated: true,
+})
+registry.registerPath({
+  ...apiKeyUsageOperation,
+  path: apiKeyUsageOperation.path.replace('/api/', '/api/v1/'),
+})
+
+const adminVaultReplayOperation = {
+  method: 'post' as const,
+  path: '/api/admin/vaults/{id}/replay-events',
+  operationId: 'replayVaultEvents',
+  summary: 'Replay webhook events for a vault',
+  description: 'Requires JWT authentication and the ADMIN role. Requests are rate limited.',
+  tags: ['Admin'],
+  security: [{ bearerAuth: [] }],
+  servers: [{ url: '/' }],
+  request: {
+    params: z.object({ id: z.string() }),
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: z.object({
+            subscriber_id: z.string().optional(),
+            limit: z.number().int().optional(),
+            offset: z.number().int().optional(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Vault events replayed', z.object({
+      replayed: z.literal(true),
+      count: z.number().int(),
+      has_more: z.boolean(),
+      limit: z.number().int(),
+      offset: z.number().int(),
+    })),
+    400: jsonResponse('Invalid replay parameters', stringError),
+    401: unauthorized,
+    403: jsonResponse('Caller is not an admin', ErrorEnvelope),
+    429: rateLimited,
+    500: jsonResponse('Vault event replay failed', stringError),
+  },
+}
+
+registry.registerPath({
+  ...adminVaultReplayOperation,
+  operationId: `${adminVaultReplayOperation.operationId}Legacy`,
+  deprecated: true,
+})
+registry.registerPath({
+  ...adminVaultReplayOperation,
+  path: adminVaultReplayOperation.path.replace('/api/', '/api/v1/'),
 })
 
 const oauthNoCacheHeaders = {
