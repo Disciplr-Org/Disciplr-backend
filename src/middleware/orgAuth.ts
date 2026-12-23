@@ -3,12 +3,13 @@ import { AuthenticatedRequest, getAuthenticatedUserId } from "./auth.js";
 import { AppError } from "./errorHandler.js";
 import type { OrgRole } from "../models/organizations.js";
 import db from "../db/index.js";
+import { getEffectiveOrgMembership } from "../services/membership.js";
 
 export type { OrgRole } from "../models/organizations.js";
 
 /**
  * DB-backed org access middleware.
- * Checks org existence and membership via the organizations and org_members tables.
+ * Checks org existence and membership via the organizations and memberships tables.
  */
 export function requireOrgAccess(...allowedRoles: (OrgRole | string)[]) {
   return async (
@@ -32,9 +33,7 @@ export function requireOrgAccess(...allowedRoles: (OrgRole | string)[]) {
       }
       (req as any).orgId = orgId;
 
-      const membership = await db("org_members")
-        .where({ org_id: orgId, user_id: userId })
-        .first();
+      const membership = await getEffectiveOrgMembership(orgId, userId);
 
       if (!membership) {
         next(
@@ -86,9 +85,7 @@ export const requireOrgRole = (roles: (OrgRole | string)[]) => {
         return;
       }
 
-      const membership = await db("org_members")
-        .where({ org_id: orgId, user_id: userId })
-        .first();
+      const membership = await getEffectiveOrgMembership(orgId, userId);
       // Missing membership is a normal no-row result (does not throw) → 403.
       if (!membership || !roles.includes(membership.role)) {
         res

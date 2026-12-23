@@ -203,7 +203,7 @@ const schema = new GraphQLSchema({ query: RootQuery })
 
 // --- Router ---
 
-export const graphqlRouter = Router()
+export const graphqlRouter = Router({ mergeParams: true })
 
 const MAX_ORG_VAULT_IDS = 5000
 
