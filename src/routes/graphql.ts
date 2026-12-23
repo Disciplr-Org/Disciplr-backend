@@ -11,6 +11,7 @@ import {
 } from 'graphql'
 import { createHandler } from 'graphql-http/lib/use/express'
 import depthLimit from 'graphql-depth-limit'
+import { graphqlCostRule } from './graphqlCost.js'
 import DataLoader from 'dataloader'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { getVaultById, listVaultsByOrg } from '../services/vaultStore.js'
@@ -243,6 +244,6 @@ graphqlRouter.use(
         loaders: createLoaders(orgVaultIds),
       } satisfies GqlContext
     },
-    validationRules: [depthLimit(GRAPHQL_MAX_DEPTH)],
+    validationRules: [depthLimit(GRAPHQL_MAX_DEPTH), graphqlCostRule],
   }),
 )
