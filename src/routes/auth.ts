@@ -1,7 +1,16 @@
 import { Router, Request, Response, NextFunction } from 'express'
 import { z } from 'zod'
 import { AuthService } from '../services/auth.service.js'
-import { registerSchema, loginSchema, refreshSchema } from '../lib/validation.js'
+import {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  logoutSchema,
+  webauthnAssertSchema,
+  userRoleUpdateSchema,
+} from '../lib/validation.js'
+
+export { refreshSchema, logoutSchema, webauthnAssertSchema, userRoleUpdateSchema }
 import { createAuditLog } from '../lib/audit-logs.js'
 import { authenticate } from '../middleware/auth.js'
 import { revokeSession, revokeAllUserSessions } from '../services/session.js'
@@ -27,29 +36,8 @@ const userIdOnlyLoginSchema = z.object({
   userId: z.string().uuid('userId must be a valid UUID'),
 })
 
-const userRoleUpdateSchema = z.object({
-  role: z.nativeEnum(UserRole),
-})
-
 const userIdParamSchema = z.object({
   id: z.string().uuid('id must be a valid UUID'),
-})
-
-const logoutSchema = z.object({
-  refreshToken: z.string().min(1, 'refreshToken must be a non-empty string.').max(4096, 'refreshToken is too long.').optional(),
-})
-
-const webauthnAssertSchema = z.object({
-  nonce: z.string().uuid('nonce must be a valid UUID'),
-  credentialId: z
-    .string()
-    .min(16, 'credentialId is too short.')
-    .max(1024, 'credentialId is too long.')
-    .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.'),
-  publicKey: z
-    .string()
-    .min(1, 'publicKey is required.')
-    .max(8192, 'publicKey is too long.'),
 })
 
 /**
