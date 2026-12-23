@@ -390,9 +390,9 @@ export async function findSimilar(
       er.reference_url,
       er.evidence_hash
     FROM milestone_embeddings me
-    JOIN verifications v ON v.target_id = me.milestone_id
+    JOIN verifications v ON v.target_id = me.milestone_id::text
     JOIN evidence_references er ON er.verification_id = v.id
-    WHERE me.milestone_id = ${milestoneId}
+    WHERE me.milestone_id = ${milestoneId}::uuid
     LIMIT 1
   `
 
@@ -429,9 +429,9 @@ export async function findSimilar(
         ) * ${keywordWeight})
       ) AS fused_score
     FROM milestone_embeddings me
-    JOIN verifications v ON v.target_id = me.milestone_id
+    JOIN verifications v ON v.target_id = me.milestone_id::text
     JOIN evidence_references er ON er.verification_id = v.id
-    WHERE me.milestone_id != ${milestoneId}
+    WHERE me.milestone_id != ${milestoneId}::uuid
     ORDER BY fused_score ASC
     LIMIT ${limit}
   `
