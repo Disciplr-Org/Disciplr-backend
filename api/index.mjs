@@ -21,6 +21,39 @@ const changedMilestones = (before, after) => after.milestones
   .map((m, i) => (m.status !== before.milestones[i]?.status ? { id: m.id, status: m.status } : null))
   .filter(Boolean)
 
+export function allowClockOverride(env = process.env) {
+  if (!env || env.NODE_ENV === 'production') return false
+  return env.NODE_ENV === 'test' || env.ALLOW_TEST_CLOCK === '1'
+}
+
+export function resolveNow(req, env = process.env) {
+  if (req?._now !== undefined && req._now !== null && req._now !== '') {
+    const parsed = req._now instanceof Date ? new Date(req._now.getTime()) : new Date(req._now)
+    if (Number.isNaN(parsed.getTime())) {
+      return { error: 'now must be an ISO-8601 timestamp' }
+    }
+    return { now: parsed }
+  }
+
+  if (!allowClockOverride(env)) {
+    return { now: new Date() }
+  }
+
+  const raw = req?.query?.now || req?.headers?.['x-test-now']
+  if (raw === undefined || raw === null || raw === '') {
+    return { now: new Date() }
+  }
+  if (typeof raw !== 'string') {
+    return { error: 'now must be an ISO-8601 timestamp' }
+  }
+
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) {
+    return { error: 'now must be an ISO-8601 timestamp' }
+  }
+  return { now: parsed }
+}
+
 export function createApp(getStore = defaultGetStore, env = process.env) {
   const app = express()
   app.disable('x-powered-by')
@@ -110,9 +143,9 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
 
   router.post('/vaults', wrap(withIdempotency('vault.create', async (req, res) => {
     const s = await getStore()
-    const testNow = req._now || req.query.now || req.headers['x-test-now']
-    const nowForValidation = testNow ? new Date(testNow) : new Date()
-    const validation = validateCreateVault(req.body, { now: nowForValidation })
+    const resolvedNow = resolveNow(req, env)
+    if (resolvedNow.error) return bad(res, resolvedNow.error, 400)
+    const validation = validateCreateVault(req.body, { now: resolvedNow.now })
     if (!validation.success) {
       return res.status(400).json({ error: 'Validation failed', details: validation.details })
     }
@@ -418,9 +451,9 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
     if (!m) return bad(res, 'Milestone not found', 404)
     if (m.status === 'completed') return bad(res, 'Milestone already validated', 409)
 
-    const currentTime = req._now || req.query.now || req.headers['x-test-now']
-      ? new Date(req._now || req.query.now || req.headers['x-test-now'])
-      : new Date()
+    const resolvedNow = resolveNow(req, env)
+    if (resolvedNow.error) return bad(res, resolvedNow.error, 400)
+    const currentTime = resolvedNow.now
     if (currentTime > new Date(v.endDate)) {
       return bad(res, 'Vault deadline has passed', 409)
     }
@@ -529,7 +562,9 @@ export function createApp(getStore = defaultGetStore, env = process.env) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
 
-    const now = req._now || req.query.now
+    const resolvedNow = resolveNow(req, env)
+    if (resolvedNow.error) return bad(res, resolvedNow.error, 400)
+    const now = resolvedNow.now
     const limitParam = req.query.limit
     let batchSize = 100
     if (limitParam !== undefined) {
