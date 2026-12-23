@@ -45,6 +45,7 @@ const mockIsUrlAllowed = jest.fn<any>()
 jest.unstable_mockModule('../services/webhooks.js', () => ({
   addSubscriber: mockAddSubscriber,
   listSubscribers: mockListSubscribers,
+  listDeliveryAttempts: jest.fn(),
   removeSubscriberForOrg: mockRemoveSubscriberForOrg,
   rotateSubscriberSecret: mockRotateSubscriberSecret,
   isUrlAllowed: mockIsUrlAllowed,
