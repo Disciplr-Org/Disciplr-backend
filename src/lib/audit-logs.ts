@@ -253,7 +253,7 @@ export const createAuditLog = async (
 
     const columns = Object.keys(insertPayload)
     const values = Object.values(insertPayload)
-        const placeholders = values.map((_, index) => '
+    const placeholders = values.map((_, index) => String.fromCharCode(36) + (index + 1)).join(', ')
     const inserted = await client.query<AuditLog>(
       `INSERT INTO audit_logs (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
       values,
