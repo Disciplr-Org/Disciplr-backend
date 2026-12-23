@@ -20,7 +20,11 @@ import { cleanupExpiredStepUpNonces } from '../services/stepUpStore.js'
 import { runSavedSearch, hashResultSet } from '../routes/orgVaults.js'
 import { isNotificationEnabled } from '../models/notificationPreferences.js'
 import { cleanupExpiredRotationGrace } from '../services/apiKeys.js'
-import { purgeSoftDeletedVaults } from '../services/retention.js'
+import {
+  purgeSoftDeletedVaults,
+  purgeProcessedOutbox,
+  purgeDeliveryAttempts,
+} from '../services/retention.js'
 import { relayOutboxBatch } from '../services/outboxRelay.js'
 import { runReindexBatches } from '../services/evidenceReindex.js'
 import { renderOrgAnalyticsSnapshot } from '../services/analytics.service.js'
@@ -342,7 +346,12 @@ export const createDefaultJobHandlers = (
 
   jobHandlers['retention.purge'] = async (payload, context) => {
     const purged = await purgeSoftDeletedVaults(payload.organizationId, payload.batchSize)
-    logJob('retention.purge', `purged=${purged} attempt=${context.attempt}`)
+    const deletedOutbox = await purgeProcessedOutbox({ batchSize: payload.batchSize })
+    const deletedDeliveryAttempts = await purgeDeliveryAttempts({ batchSize: payload.batchSize })
+    logJob(
+      'retention.purge',
+      `purged=${purged} deletedOutbox=${deletedOutbox} deletedDeliveryAttempts=${deletedDeliveryAttempts} attempt=${context.attempt}`,
+    )
   }
 
   jobHandlers['saved-search.evaluate'] = async (payload, context) => {

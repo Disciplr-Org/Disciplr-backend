@@ -18,6 +18,27 @@ export const refreshSchema = z.object({
     refreshToken: z.string(),
 })
 
+export const logoutSchema = z.object({
+    refreshToken: z.string().min(1, 'refreshToken must be a non-empty string.').max(4096, 'refreshToken is too long.').optional(),
+})
+
+export const webauthnAssertSchema = z.object({
+    nonce: z.string().uuid('nonce must be a valid UUID'),
+    credentialId: z
+        .string()
+        .min(16, 'credentialId is too short.')
+        .max(1024, 'credentialId is too long.')
+        .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.'),
+    publicKey: z
+        .string()
+        .min(1, 'publicKey is required.')
+        .max(8192, 'publicKey is too long.'),
+})
+
+export const userRoleUpdateSchema = z.object({
+    role: z.nativeEnum(UserRole),
+})
+
 export type RegisterInput = z.infer<typeof registerSchema>
 export type LoginInput = z.infer<typeof loginSchema>
 export type RefreshInput = z.infer<typeof refreshSchema>

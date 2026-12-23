@@ -86,8 +86,9 @@ export const resolveEffectiveOrgRole = async (
 
 export const createMembership = async (
   input: CreateMembershipInput,
+  trx?: Knex.Transaction,
 ): Promise<Membership> => {
-  const [membership] = await db('memberships')
+  const [membership] = await (trx ?? db)('memberships')
     .insert({
       user_id: input.user_id,
       organization_id: input.organization_id,

@@ -3,7 +3,7 @@ import { dispatchWebhookEvent } from './webhooks.js'
 import { ETLBatchRepository } from '../repositories/etlBatchRepository.js'
 import { isPaused } from './pauseStore.js'
 
-const MAX_ATTEMPTS = 5
+export const MAX_ATTEMPTS = 5
 
 /**
  * Claims unprocessed outbox rows using SKIP LOCKED,

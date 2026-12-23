@@ -48,6 +48,9 @@ export const validateWalletAndNetworkHeaders = (req: Request, res: Response, nex
     return
   }
 
+  // x-wallet-address is a client hint only: it is format-checked here but
+  // never used to grant access. Authorization relies on the verified identity
+  // in req.user / req.apiKeyAuth.
   const wallet = req.header('x-wallet-address')
   if (wallet && !STELLAR_ADDRESS_RE.test(wallet.trim()) && !ETH_ADDRESS_RE.test(wallet.trim())) {
     res.status(400).json({ error: 'Invalid wallet address format' })
