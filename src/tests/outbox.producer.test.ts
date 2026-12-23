@@ -91,6 +91,7 @@ if (testDatabaseUrl) {
       const createdRows = await db('vault_outbox')
         .whereRaw("payload->'data'->>'vaultId' = ?", [vault.id])
         .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
       expect(createdRows).toHaveLength(1)
       expect(createdRows[0].event_type).toBe('vault.created')
       expect(createdRows[0].payload).toMatchObject({
