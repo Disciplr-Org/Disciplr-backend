@@ -56,9 +56,19 @@ When a resolver rejects a cross-org argument the response is `200 OK` with:
 | Guard | Value |
 |---|---|
 | Max query depth | 5 |
+| Max query cost | `GRAPHQL_MAX_COST` (default: 1000) |
+| Max aliases per selection set | `GRAPHQL_MAX_ALIASES` (default: 10) |
+| Max root fields per operation | `GRAPHQL_MAX_ROOT_FIELDS` (default: 10) |
 | Mutations | Not supported — use the REST API |
 
-Queries exceeding the depth limit are rejected at validation time before any resolver runs.
+List fields are costed as their `limit` (default 20) multiplied by the selected child-field cost.
+`vaults(limit: ...)` is capped at 100, matching the resolver's maximum page size; a limit supplied
+through a variable without a default is conservatively estimated as 100. Queries that exceed any
+depth, cost, alias, or root-field limit are rejected during validation, before any resolver runs.
+Cost, alias, and root-field rejections include `extensions.code` set to `QUERY_TOO_COMPLEX`.
+
+Introspection fields `__schema` and `__type` are disabled when `NODE_ENV=production`. Set
+`GRAPHQL_INTROSPECTION=true` to explicitly allow introspection in production.
 
 ## Schema
 
