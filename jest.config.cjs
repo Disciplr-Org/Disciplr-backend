@@ -38,7 +38,6 @@ module.exports = {
     "<rootDir>/src/tests/privacy-logger.allowlist.test.ts",
     "<rootDir>/tests/multiVerifier.test.ts",
     // node:test
-    "<rootDir>/src/tests/vaultValidation.destination.test.ts",
     "<rootDir>/src/tests/apiKeyScopes.test.ts",
     // node:test API integration suites, run via `npm run test:api`
     "<rootDir>/api/__tests__/contract.test.mjs",
