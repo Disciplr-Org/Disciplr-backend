@@ -217,6 +217,21 @@ export class SorobanTimeoutError extends Error {
   }
 }
 
+/**
+ * Resolve the request ID to echo in error responses.
+ * Prefers the correlation ID set by requestLogger (validated or generated),
+ * and falls back to an inbound x-request-id header when the logger is not
+ * mounted.
+ */
+export function resolveRequestId(req: Request): string | undefined {
+  const correlationId = (req as Request & { correlationId?: unknown }).correlationId
+  if (typeof correlationId === 'string' && correlationId.length > 0) {
+    return correlationId
+  }
+  const header = req.headers?.['x-request-id']
+  return typeof header === 'string' && header.length > 0 ? header : undefined
+}
+
 // ─── Express error-handler middleware ────────────────────────────────────────
 // Must have the 4-argument signature so Express recognises it as an error handler.
 export const errorHandler = (
@@ -228,7 +243,7 @@ export const errorHandler = (
 ): void => {
   // Structured log – no stack trace in the response, but captured here for ops.
   // PII is not logged: we only record method, path, and a sanitised message.
-  const requestId = (req.headers['x-request-id'] as string | undefined) ?? undefined
+  const requestId = resolveRequestId(req)
 
   // Determine if we are in a production environment
   const isProduction = process.env.NODE_ENV === 'production'
