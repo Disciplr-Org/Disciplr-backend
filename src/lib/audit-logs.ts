@@ -132,7 +132,7 @@ export const computeAuditLogHash = (row: AuditLog, previousHash: string): string
 
 export const lookupPreviousAuditLogHash = async (
   organization_id?: string,
-  trx?: Knex.Transaction | PoolClient,
+  trx?: Knex.Transaction,
 ): Promise<string> => {
   const chainKey = organization_id || null
 
@@ -148,7 +148,7 @@ export const lookupPreviousAuditLogHash = async (
 
 export const createAuditLog = async (
   entry: Omit<AuditLog, 'id' | 'created_at'> & { organization_id?: string },
-  trx?: Knex.Transaction,
+  trx?: Knex.Transaction | PoolClient,
 ): Promise<AuditLog> => {
   if (auditLogWriterOverride) {
     return auditLogWriterOverride(entry)
@@ -253,7 +253,7 @@ export const createAuditLog = async (
 
     const columns = Object.keys(insertPayload)
     const values = Object.values(insertPayload)
-    const placeholders = values.map((_, index) => `${index + 1}`).join(', ')
+        const placeholders = values.map((_, index) => `${index + 1}`).join(', ')
     const inserted = await client.query<AuditLog>(
       `INSERT INTO audit_logs (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
       values,
