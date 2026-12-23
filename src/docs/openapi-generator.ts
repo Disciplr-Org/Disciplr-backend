@@ -12,6 +12,7 @@ import {
   oauthTokenRequestSchema,
 } from '../lib/apiCredentialSchemas.js'
 import { milestoneSchema } from '../services/vaultValidation.js'
+import { DISPUTE_RESOLUTION_TARGETS } from '../types/vault.js'
 
 extendZodWithOpenApi(z)
 
@@ -218,6 +219,230 @@ registry.registerPath({
       description: 'Vault created',
       content: { 'application/json': { schema: z.any() } },
     },
+  },
+})
+
+// Vault detail, update, timeline, cancel, dispute and user routes
+const vaultIdPathParameter = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, format: 'uuid' },
+  description: 'Vault identifier',
+}
+const ifNoneMatchHeader = {
+  name: 'If-None-Match',
+  in: 'header' as const,
+  required: false,
+  schema: { type: 'string' as const },
+  description: 'ETag previously returned by GET /api/vaults/{id}; a matching value returns 304.',
+}
+const xVaultRevisionHeader = {
+  name: 'X-Vault-Revision',
+  in: 'header' as const,
+  required: true,
+  schema: { type: 'string' as const },
+  description: 'Current vault revision used for optimistic concurrency control.',
+}
+const VaultStringErrorSchema = z.object({ error: z.string() })
+const vaultStringError = (description: string) => jsonResponse(description, VaultStringErrorSchema)
+const vaultError = jsonResponse('Request failed', ErrorEnvelope)
+const VaultUpdateRequestSchema = z.object({
+  amount: z.string().optional(),
+  startDate: z.string().datetime().optional(),
+  endDate: z.string().datetime().optional(),
+  verifier: z.string().optional(),
+  successDestination: z.string().optional(),
+  failureDestination: z.string().optional(),
+  creator: z.string().optional(),
+  status: z.enum(['draft', 'active', 'completed', 'failed', 'cancelled', 'disputed']).optional(),
+})
+const DisputeResolutionRequestSchema = z.object({
+  target: z.enum(DISPUTE_RESOLUTION_TARGETS),
+})
+const VaultTimelineItemSchema = z.object({
+  timestamp: z.string().datetime(),
+  data: z.record(z.string(), z.unknown()),
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/{id}',
+  operationId: 'getVaultById',
+  summary: 'Get a vault by ID',
+  description:
+    'Returns the vault and an ETag header. Send the ETag back in If-None-Match to receive 304 when unchanged. ' +
+    'Returns 404 when the caller cannot read the vault.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter, ifNoneMatchHeader],
+  responses: {
+    200: {
+      description: 'Vault details',
+      headers: {
+        ETag: {
+          description: 'Opaque validator for the current vault state.',
+          schema: { type: 'string' },
+        },
+      },
+      content: { 'application/json': { schema: VaultSchema } },
+    },
+    304: {
+      description: 'Not modified; the If-None-Match validator matches the current ETag',
+    },
+    400: vaultError,
+    401: vaultError,
+    404: vaultStringError('Vault not found or not readable by the caller'),
+    500: vaultStringError('Failed to fetch vault'),
+  },
+})
+
+registry.registerPath({
+  method: 'patch',
+  path: '/api/vaults/{id}',
+  operationId: 'updateVaultById',
+  summary: 'Update a vault with optimistic locking',
+  description: 'Requires the current revision in X-Vault-Revision. Returns 409 when the revision is stale.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter, xVaultRevisionHeader],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: VaultUpdateRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Vault updated', VaultSchema),
+    400: vaultStringError('Missing X-Vault-Revision header, invalid vault id or invalid update payload'),
+    401: vaultError,
+    409: vaultStringError('Vault update conflict'),
+    500: vaultStringError('Failed to update vault'),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/{id}/timeline',
+  operationId: 'getVaultTimeline',
+  summary: 'Get the audit and transaction timeline for a vault',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault timeline',
+      z.object({ timeline: z.array(VaultTimelineItemSchema) }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    404: vaultStringError('Vault not found or not readable by the caller'),
+    500: vaultError,
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/cancel',
+  operationId: 'cancelVault',
+  summary: 'Cancel a draft or active vault',
+  description: 'Only the vault creator or an admin can cancel. Cancelling an already cancelled vault is idempotent.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault cancelled',
+      z.object({
+        message: z.string(),
+        id: z.string().uuid(),
+        idempotent: z.boolean().optional(),
+        vault: VaultSchema.optional(),
+      }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    403: vaultError,
+    404: vaultError,
+    409: vaultError,
+    500: vaultError,
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/dispute',
+  operationId: 'disputeVault',
+  summary: 'Place an active vault into disputed state',
+  description: 'Admin-only. Blocks slash and claim until the dispute is resolved.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  responses: {
+    200: jsonResponse(
+      'Vault placed into disputed state',
+      z.object({ message: z.string(), id: z.string().uuid() }),
+    ),
+    400: vaultError,
+    401: vaultError,
+    403: vaultError,
+    404: vaultStringError('Vault not found'),
+    409: vaultStringError('Vault cannot be disputed in its current state'),
+  },
+})
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/vaults/{id}/resolve-dispute',
+  operationId: 'resolveVaultDispute',
+  summary: 'Resolve a disputed vault',
+  description: 'Admin-only. Transitions a disputed vault to the requested target status.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [vaultIdPathParameter],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: DisputeResolutionRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse(
+      'Vault dispute resolved',
+      z.object({ message: z.string(), id: z.string().uuid(), status: z.enum(DISPUTE_RESOLUTION_TARGETS) }),
+    ),
+    400: vaultStringError('Invalid target or invalid vault id'),
+    401: vaultError,
+    403: vaultError,
+    404: vaultStringError('Vault not found'),
+    409: vaultStringError('Vault is not in disputed state'),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/vaults/user/{address}',
+  operationId: 'getUserVaults',
+  summary: "List a user's vaults",
+  description:
+    'Admin-only or self-only. The address must be a valid Stellar G or M public key; non-self callers receive 403.',
+  tags: ['Vaults'],
+  security: [{ bearerAuth: [] }],
+  parameters: [
+    {
+      name: 'address',
+      in: 'path' as const,
+      required: true,
+      schema: { type: 'string' as const },
+      description: 'Stellar G or M public key of the user',
+    },
+  ],
+  responses: {
+    200: jsonResponse('Vaults belonging to the user', z.array(VaultSchema)),
+    400: vaultError,
+    401: vaultError,
+    403: vaultStringError('Caller is not the user and not an admin'),
+    500: vaultStringError('Failed to fetch user vaults'),
   },
 })
 
