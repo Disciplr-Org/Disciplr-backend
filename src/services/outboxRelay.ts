@@ -52,13 +52,14 @@ export async function appendVaultOutboxEvent(
     data: event.data,
   })
 
-  if ('query' in trx && typeof trx.query === 'function') {
-    await trx.query(
+  const pgClient = trx as PoolClient
+  if (typeof pgClient.query === 'function') {
+    await pgClient.query(
       'INSERT INTO vault_outbox (event_id, event_type, payload) VALUES ($1, $2, $3::jsonb)',
       [payload.eventId, payload.eventType, JSON.stringify(payload)],
     )
   } else {
-    await trx('vault_outbox').insert({
+    await (trx as Knex.Transaction)('vault_outbox').insert({
       event_id: payload.eventId,
       event_type: payload.eventType,
       payload,
