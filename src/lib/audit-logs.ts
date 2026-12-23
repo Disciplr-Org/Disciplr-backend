@@ -437,24 +437,6 @@ export const exportAuditLogsForOrganization = async (organizationId: string): Pr
 export const clearAuditLogs = async (): Promise<void> => {
   await db('audit_logs').del()
 }
- + (index + 1)).join(', ')
-    const inserted = await client.query<AuditLog>(
-      `INSERT INTO audit_logs (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-      values,
-    )
-    return inserted.rows[0]
-  }
-
-  if (trx) {
-    if ('query' in trx && typeof trx.query === 'function') {
-      return writeAuditLogWithPgClient(trx)
-    }
-    return writeAuditLog(trx)
-  }
-
-  return await db.transaction(writeAuditLog)
-}
-
 export const listAuditLogs = async (filters: AuditLogFilters = {}): Promise<AuditLog[]> => {
   const parsedLimit = Number(filters.limit)
   const parsedOffset = Number(filters.offset)
