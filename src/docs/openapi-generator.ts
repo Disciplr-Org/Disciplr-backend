@@ -2344,6 +2344,395 @@ registry.registerPath({
   },
 })
 
+// ==================== ORG MEMBERS & INVITATIONS ====================
+// Routes from src/routes/orgMembers.ts, mounted at /api/organizations
+// (aliases: /api/orgs, /api/v1/organizations, /api/v1/orgs).
+// Bodies mirror the inline validation in the router (it does not use zod yet).
+
+const OrgMemberRole = z.enum(['owner', 'admin', 'member'])
+
+const OrgMemberSchema = registry.register(
+  'OrgMember',
+  z.object({
+    id: z.string(),
+    user_id: z.string(),
+    organization_id: z.string(),
+    team_id: z.string().nullable().optional(),
+    role: OrgMemberRole.openapi({ description: 'Organization role' }),
+    created_at: z.string().datetime().optional(),
+    updated_at: z.string().datetime().optional(),
+  }),
+)
+
+const OrgMemberErrorResponse = z.union([ErrorEnvelope, OrgErrorResponse])
+
+const orgMemberError = (description: string) => ({
+  description,
+  content: { 'application/json': { schema: OrgMemberErrorResponse } },
+})
+
+const INVITATION_ID_PARAM = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, example: 'inv_123' },
+  description: 'Invitation identifier',
+}
+
+const ORG_MEMBER_USER_ID_PARAM = {
+  name: 'userId',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, example: 'user_123' },
+  description: 'User identifier of the member',
+}
+
+const ORG_MEMBER_ALIAS_NOTE =
+  'Also mounted under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs` prefixes.'
+
+const orgMemberSecurity = [{ bearerAuth: [] }]
+
+const AddOrgMemberRequestSchema = registry.register(
+  'AddOrgMemberRequest',
+  z.object({
+    userId: z.string().min(1).openapi({ description: 'User to add to the organization' }),
+    role: OrgMemberRole.optional().openapi({
+      description: 'Role to assign; defaults to `member` when omitted or invalid',
+      default: 'member',
+    }),
+  }),
+)
+
+const ChangeOrgMemberRoleRequestSchema = registry.register(
+  'ChangeOrgMemberRoleRequest',
+  z.object({
+    role: OrgMemberRole.openapi({ description: 'New role for the member' }),
+  }),
+)
+
+const TransferOrgOwnershipRequestSchema = registry.register(
+  'TransferOrgOwnershipRequest',
+  z.object({
+    newOwnerId: z.string().min(1).openapi({ description: 'Existing member to promote to owner' }),
+  }),
+)
+
+const CreateOrgInvitationRequestSchema = registry.register(
+  'CreateOrgInvitationRequest',
+  z.object({
+    email: z.string().email().openapi({ description: 'Invitee email address' }),
+    role: OrgMemberRole.optional().openapi({
+      description: 'Role stored on the invitation; defaults to `member`',
+      default: 'member',
+    }),
+  }),
+)
+
+const AcceptOrgInvitationRequestSchema = registry.register(
+  'AcceptOrgInvitationRequest',
+  z.object({
+    token: z.string().min(1).openapi({ description: 'Raw one-time invitation token' }),
+    userId: z.string().min(1).openapi({ description: 'User accepting the invitation' }),
+  }),
+)
+
+const OrgMemberMutationResponseSchema = registry.register(
+  'OrgMemberMutationResponse',
+  z.object({
+    orgId: z.string(),
+    userId: z.string(),
+    role: OrgMemberRole,
+  }),
+)
+
+const OrgInvitationResponseSchema = registry.register(
+  'OrgInvitationResponse',
+  z.object({
+    id: z.string(),
+    orgId: z.string(),
+    email: z.string(),
+    role: OrgMemberRole,
+    expiresAt: z.string().datetime(),
+    token: z.string().openapi({ description: 'Raw one-time token; returned only on create/resend' }),
+  }),
+)
+
+const OrgInvitationRevokedResponseSchema = registry.register(
+  'OrgInvitationRevokedResponse',
+  z.object({
+    id: z.string(),
+    orgId: z.string(),
+    email: z.string(),
+    revokedAt: z.string().datetime().nullable(),
+  }),
+)
+
+// GET /api/organizations/:orgId/members
+registry.registerPath({
+  method: 'get',
+  path: '/api/organizations/{orgId}/members',
+  operationId: 'listOrgMembers',
+  summary: 'List organization members',
+  description:
+    `Requires an authenticated caller with org role owner, admin or member (requireOrgAccess('owner', 'admin', 'member')). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [
+    ORG_ID_PARAM,
+    PAGE_PARAM,
+    PAGE_SIZE_PARAM,
+  ],
+  responses: {
+    200: {
+      description: 'Paginated organization membership roster',
+      content: {
+        'application/json': {
+          schema: z.object({
+            members: z.array(OrgMemberSchema),
+            pagination: z.object({
+              page: z.number().int(),
+              pageSize: z.number().int(),
+              total: z.number().int(),
+              totalPages: z.number().int(),
+            }),
+          }),
+        },
+      },
+    },
+    400: orgMemberError('Invalid page or pageSize'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Caller is not a member of the organization'),
+    404: orgMemberError('Organization not found'),
+    500: orgMemberError('Failed to list members'),
+  },
+})
+
+// POST /api/organizations/:orgId/members
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/members',
+  operationId: 'addOrgMember',
+  summary: 'Add an organization member',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: AddOrgMemberRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Member added', OrgMemberMutationResponseSchema),
+    400: orgMemberError('userId is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization not found'),
+    409: orgMemberError('Conflict: user is already a member or membership could not be created'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// DELETE /api/organizations/:orgId/members/:userId
+registry.registerPath({
+  method: 'delete',
+  path: '/api/organizations/{orgId}/members/{userId}',
+  operationId: 'removeOrgMember',
+  summary: 'Remove an organization member',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Removing the last admin/owner is rejected. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, ORG_MEMBER_USER_ID_PARAM],
+  responses: {
+    200: {
+      description: 'Member removed',
+      content: {
+        'application/json': {
+          schema: z.object({
+            message: z.string().openapi({ example: 'Member removed.' }),
+            orgId: z.string(),
+            userId: z.string(),
+          }),
+        },
+      },
+    },
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization or membership not found'),
+    409: orgMemberError('Conflict: LastAdminError — cannot remove the last admin/owner of the organization'),
+    422: orgMemberError('Unprocessable: LastAdminError or last-owner protection (current router mapping)'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// PATCH /api/organizations/:orgId/members/:userId/role
+registry.registerPath({
+  method: 'patch',
+  path: '/api/organizations/{orgId}/members/{userId}/role',
+  operationId: 'changeOrgMemberRole',
+  summary: 'Change an organization member role',
+  description:
+    `Requires an authenticated caller with org role owner (requireOrgAccess('owner')). Demoting the last owner or last admin is rejected. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, ORG_MEMBER_USER_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: ChangeOrgMemberRoleRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Member role updated', OrgMemberMutationResponseSchema),
+    400: orgMemberError('role must be one of: owner, admin, member'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner role required'),
+    404: orgMemberError('Organization or membership not found'),
+    409: orgMemberError('Conflict: LastAdminError — cannot demote the last admin/owner of the organization'),
+    422: orgMemberError('Unprocessable: LastAdminError or last-owner protection (current router mapping)'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// POST /api/organizations/:orgId/transfer-ownership
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/transfer-ownership',
+  operationId: 'transferOrgOwnership',
+  summary: 'Transfer organization ownership',
+  description:
+    `Requires an authenticated caller with org role owner (requireOrgAccess('owner')). Promotes the target member to owner and demotes the caller to admin. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: TransferOrgOwnershipRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Ownership transferred',
+      content: {
+        'application/json': {
+          schema: z.object({
+            message: z.string().openapi({ example: 'Ownership transferred.' }),
+            orgId: z.string(),
+            newOwnerId: z.string(),
+          }),
+        },
+      },
+    },
+    400: orgMemberError('newOwnerId is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner role required'),
+    404: orgMemberError('Organization not found'),
+    422: orgMemberError('Caller is not an owner or target user is not a member of the organization'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations',
+  operationId: 'createOrgInvitation',
+  summary: 'Create an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Issues a one-time token valid for 7 days; the raw token is returned only here and on resend. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: CreateOrgInvitationRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Invitation created', OrgInvitationResponseSchema),
+    400: orgMemberError('A valid email is required'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Organization not found'),
+    500: orgMemberError('Failed to create invitation'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations/:id/resend
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations/{id}/resend',
+  operationId: 'resendOrgInvitation',
+  summary: 'Resend an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Issues a fresh token and expiry for a pending invitation; accepted invitations cannot be resent. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, INVITATION_ID_PARAM],
+  responses: {
+    200: jsonResponse('Invitation resent with a fresh token', OrgInvitationResponseSchema),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Invitation not found (InvitationNotFoundError)'),
+    409: orgMemberError('Accepted invitation cannot be resent (InvitationAcceptedError)'),
+    500: orgMemberError('Failed to resend invitation'),
+  },
+})
+
+// DELETE /api/organizations/:orgId/invitations/:id
+registry.registerPath({
+  method: 'delete',
+  path: '/api/organizations/{orgId}/invitations/{id}',
+  operationId: 'revokeOrgInvitation',
+  summary: 'Revoke an organization invitation',
+  description:
+    `Requires an authenticated caller with org role owner or admin (requireOrgAccess('owner', 'admin')). Revokes a pending invitation; accepted invitations are immutable. ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM, INVITATION_ID_PARAM],
+  responses: {
+    200: jsonResponse('Invitation revoked', OrgInvitationRevokedResponseSchema),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Owner or admin role required'),
+    404: orgMemberError('Invitation not found (InvitationNotFoundError)'),
+    409: orgMemberError('Accepted invitation cannot be revoked (InvitationAcceptedError)'),
+    500: orgMemberError('Failed to revoke invitation'),
+  },
+})
+
+// POST /api/organizations/:orgId/invitations/accept
+registry.registerPath({
+  method: 'post',
+  path: '/api/organizations/{orgId}/invitations/accept',
+  operationId: 'acceptOrgInvitation',
+  summary: 'Accept an organization invitation',
+  description:
+    `Accepts an invitation using the raw token and userId in the body; the role is taken from the stored invitation. No requireOrgAccess/requireOrgRole check is applied by the router (token-based acceptance). ${ORG_MEMBER_ALIAS_NOTE}`,
+  tags: ['Organization Members'],
+  security: orgMemberSecurity,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: AcceptOrgInvitationRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Invitation accepted', OrgMemberMutationResponseSchema),
+    400: orgMemberError('token and userId are required, or invitation token is invalid or expired'),
+    401: orgMemberError('Authentication required'),
+    403: orgMemberError('Forbidden — no org-role requirement is enforced on this route'),
+    404: orgMemberError('Organization not found'),
+    409: orgMemberError('Invitation already accepted or membership already exists'),
+    500: orgMemberError('Unexpected server error'),
+  },
+})
+
 // API key management and OAuth token exchange.
 const apiKeyMetadata = registry.register('ApiKeyMetadata', z.object({
   id: z.string().uuid(),

@@ -1007,6 +1007,170 @@ components:
         - createdAt
         - sizeBytes
         - downloadUrl
+    OrgMember:
+      type: object
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        organization_id:
+          type: string
+        team_id:
+          type:
+            - string
+            - "null"
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          description: Organization role
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - user_id
+        - organization_id
+        - role
+    AddOrgMemberRequest:
+      type: object
+      properties:
+        userId:
+          type: string
+          minLength: 1
+          description: User to add to the organization
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          default: member
+          description: Role to assign; defaults to `member` when omitted or invalid
+      required:
+        - userId
+    ChangeOrgMemberRoleRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          description: New role for the member
+      required:
+        - role
+    TransferOrgOwnershipRequest:
+      type: object
+      properties:
+        newOwnerId:
+          type: string
+          minLength: 1
+          description: Existing member to promote to owner
+      required:
+        - newOwnerId
+    CreateOrgInvitationRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          description: Invitee email address
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+          default: member
+          description: Role stored on the invitation; defaults to `member`
+      required:
+        - email
+    AcceptOrgInvitationRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          minLength: 1
+          description: Raw one-time invitation token
+        userId:
+          type: string
+          minLength: 1
+          description: User accepting the invitation
+      required:
+        - token
+        - userId
+    OrgMemberMutationResponse:
+      type: object
+      properties:
+        orgId:
+          type: string
+        userId:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+      required:
+        - orgId
+        - userId
+        - role
+    OrgInvitationResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - admin
+            - member
+        expiresAt:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: Raw one-time token; returned only on create/resend
+      required:
+        - id
+        - orgId
+        - email
+        - role
+        - expiresAt
+        - token
+    OrgInvitationRevokedResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        orgId:
+          type: string
+        email:
+          type: string
+        revokedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - id
+        - orgId
+        - email
+        - revokedAt
     ApiKeyMetadata:
       type: object
       properties:
@@ -4806,6 +4970,1081 @@ paths:
                     example: Internal server error
                 required:
                   - error
+  /api/organizations/{orgId}/members:
+    get:
+      operationId: listOrgMembers
+      summary: List organization members
+      description: Requires an authenticated caller with org role owner, admin or
+        member (requireOrgAccess('owner', 'admin', 'member')). Also mounted
+        under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs`
+        prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Paginated organization membership roster
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OrgMember"
+                  pagination:
+                    type: object
+                    properties:
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                      total:
+                        type: integer
+                      totalPages:
+                        type: integer
+                    required:
+                      - page
+                      - pageSize
+                      - total
+                      - totalPages
+                required:
+                  - members
+                  - pagination
+        "400":
+          description: Invalid page or pageSize
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Caller is not a member of the organization
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to list members
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+    post:
+      operationId: addOrgMember
+      summary: Add an organization member
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Also mounted under the
+        `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddOrgMemberRequest"
+      responses:
+        "201":
+          description: Member added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: userId is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: user is already a member or membership could not be
+            created"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/members/{userId}:
+    delete:
+      operationId: removeOrgMember
+      summary: Remove an organization member
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Removing the last admin/owner is
+        rejected. Also mounted under the `/api/orgs`, `/api/v1/organizations`
+        and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: user_123
+          description: User identifier of the member
+      responses:
+        "200":
+          description: Member removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Member removed.
+                  orgId:
+                    type: string
+                  userId:
+                    type: string
+                required:
+                  - message
+                  - orgId
+                  - userId
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization or membership not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: LastAdminError — cannot remove the last admin/owner of
+            the organization"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: "Unprocessable: LastAdminError or last-owner protection (current
+            router mapping)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/members/{userId}/role:
+    patch:
+      operationId: changeOrgMemberRole
+      summary: Change an organization member role
+      description: Requires an authenticated caller with org role owner
+        (requireOrgAccess('owner')). Demoting the last owner or last admin is
+        rejected. Also mounted under the `/api/orgs`, `/api/v1/organizations`
+        and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: user_123
+          description: User identifier of the member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeOrgMemberRoleRequest"
+      responses:
+        "200":
+          description: Member role updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: "role must be one of: owner, admin, member"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization or membership not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: "Conflict: LastAdminError — cannot demote the last admin/owner of
+            the organization"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: "Unprocessable: LastAdminError or last-owner protection (current
+            router mapping)"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/transfer-ownership:
+    post:
+      operationId: transferOrgOwnership
+      summary: Transfer organization ownership
+      description: Requires an authenticated caller with org role owner
+        (requireOrgAccess('owner')). Promotes the target member to owner and
+        demotes the caller to admin. Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferOrgOwnershipRequest"
+      responses:
+        "200":
+          description: Ownership transferred
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Ownership transferred.
+                  orgId:
+                    type: string
+                  newOwnerId:
+                    type: string
+                required:
+                  - message
+                  - orgId
+                  - newOwnerId
+        "400":
+          description: newOwnerId is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "422":
+          description: Caller is not an owner or target user is not a member of the
+            organization
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations:
+    post:
+      operationId: createOrgInvitation
+      summary: Create an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Issues a one-time token valid for
+        7 days; the raw token is returned only here and on resend. Also mounted
+        under the `/api/orgs`, `/api/v1/organizations` and `/api/v1/orgs`
+        prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrgInvitationRequest"
+      responses:
+        "201":
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationResponse"
+        "400":
+          description: A valid email is required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to create invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/{id}/resend:
+    post:
+      operationId: resendOrgInvitation
+      summary: Resend an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Issues a fresh token and expiry
+        for a pending invitation; accepted invitations cannot be resent. Also
+        mounted under the `/api/orgs`, `/api/v1/organizations` and
+        `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: inv_123
+          description: Invitation identifier
+      responses:
+        "200":
+          description: Invitation resent with a fresh token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Invitation not found (InvitationNotFoundError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Accepted invitation cannot be resent (InvitationAcceptedError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to resend invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/{id}:
+    delete:
+      operationId: revokeOrgInvitation
+      summary: Revoke an organization invitation
+      description: Requires an authenticated caller with org role owner or admin
+        (requireOrgAccess('owner', 'admin')). Revokes a pending invitation;
+        accepted invitations are immutable. Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            example: inv_123
+          description: Invitation identifier
+      responses:
+        "200":
+          description: Invitation revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgInvitationRevokedResponse"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Owner or admin role required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Invitation not found (InvitationNotFoundError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Accepted invitation cannot be revoked (InvitationAcceptedError)
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Failed to revoke invitation
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+  /api/organizations/{orgId}/invitations/accept:
+    post:
+      operationId: acceptOrgInvitation
+      summary: Accept an organization invitation
+      description: Accepts an invitation using the raw token and userId in the body;
+        the role is taken from the stored invitation. No
+        requireOrgAccess/requireOrgRole check is applied by the router
+        (token-based acceptance). Also mounted under the `/api/orgs`,
+        `/api/v1/organizations` and `/api/v1/orgs` prefixes.
+      tags:
+        - Organization Members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptOrgInvitationRequest"
+      responses:
+        "200":
+          description: Invitation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMemberMutationResponse"
+        "400":
+          description: token and userId are required, or invitation token is invalid or
+            expired
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "403":
+          description: Forbidden — no org-role requirement is enforced on this route
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "409":
+          description: Invitation already accepted or membership already exists
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                        example: Internal server error
+                    required:
+                      - error
   /api/api-keys:
     get:
       tags:
