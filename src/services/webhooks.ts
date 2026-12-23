@@ -69,14 +69,16 @@ export const LATEST_SCHEMA_VERSION = 2
 export const DEFAULT_SCHEMA_VERSION = 1
 export const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2])
 
-export interface WebhookDeliveryPayload {
+export type WebhookDeliveryPayload = {
   /** Originating event id in {txHash}:{eventIndex} format */
   eventId: string
   eventType: string
-  timestamp: string
   data: Record<string, unknown>
   organizationId: string
-}
+} & (
+  | { occurredAt: string; timestamp?: string }
+  | { timestamp: string; occurredAt?: string }
+)
 
 export interface WebhookDeliveryResult {
   subscriberId: string
@@ -149,7 +151,7 @@ export const buildVersionedPayload = (
       return JSON.stringify({
         eventId: payload.eventId,
         eventType: payload.eventType,
-        timestamp: payload.timestamp,
+        timestamp: payload.occurredAt ?? payload.timestamp!,
         data: maskedData,
         organizationId: payload.organizationId,
         schema_version: 1,
@@ -175,6 +177,11 @@ export const VAULT_LIFECYCLE_EVENTS = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
 ])
 
 /** All event types the system can produce. Used to validate subscriber event-type filters. */
@@ -183,6 +190,12 @@ export const KNOWN_EVENT_TYPES = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
+  'milestone.approved',
   'milestone_created',
   'milestone_validated',
   'settlement_summary',
@@ -721,7 +734,7 @@ const deliverOnce = async (
             'x-disciplr-signature': signature,
             'x-disciplr-event': payload.eventType,
             'x-disciplr-event-id': payload.eventId,
-            'x-disciplr-delivery-timestamp': payload.timestamp,
+            'x-disciplr-delivery-timestamp': payload.occurredAt ?? payload.timestamp!,
           },
           body,
           timeoutMs,
