@@ -1766,6 +1766,201 @@ components:
         - p95_latency_ms
         - last_failure_reason
         - breaker_state
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          example: user_123
+        type:
+          type: string
+          example: vault_failure
+        title:
+          type: string
+        message:
+          type: string
+        data:
+          type:
+            - object
+            - "null"
+          additionalProperties: {}
+        idempotency_key:
+          type:
+            - string
+            - "null"
+        read_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        archived_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - user_id
+        - type
+        - title
+        - message
+        - data
+        - idempotency_key
+        - read_at
+        - archived_at
+        - created_at
+    NotificationListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notification"
+        pagination:
+          type: object
+          properties:
+            limit:
+              type: number
+            cursor:
+              type:
+                - string
+                - "null"
+              description: Cursor supplied with this request, or null for the first page.
+            next_cursor:
+              type: string
+            has_more:
+              type: boolean
+            count:
+              type: number
+          required:
+            - limit
+            - has_more
+            - count
+      required:
+        - data
+        - pagination
+    UserNotificationPreferences:
+      type: object
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          description: Null when nothing is stored for the user and defaults are returned.
+        user_id:
+          type: string
+          example: user_123
+        timezone:
+          type: string
+          description: IANA timezone identifier
+          example: UTC
+        quiet_hours_enabled:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          description: Local time. Defaults use HH:MM; stored values may include seconds
+            (HH:MM:SS).
+          example: 22:00
+        quiet_hours_end:
+          type: string
+          description: Local time. Defaults use HH:MM; stored values may include seconds
+            (HH:MM:SS).
+          example: 22:00
+        created_at:
+          type: string
+          description: Timestamp string; not guaranteed to be ISO 8601.
+        updated_at:
+          type: string
+          description: Timestamp string; not guaranteed to be ISO 8601.
+      required:
+        - id
+        - user_id
+        - timezone
+        - quiet_hours_enabled
+        - quiet_hours_start
+        - quiet_hours_end
+        - created_at
+        - updated_at
+    UpdateUserNotificationPreferences:
+      type: object
+      properties:
+        timezone:
+          type: string
+          description: IANA timezone identifier
+          example: America/New_York
+        quiet_hours_enabled:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          pattern: ^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$
+          description: 24-hour local time in HH:MM format
+          example: 22:00
+        quiet_hours_end:
+          type: string
+          pattern: ^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$
+          description: 24-hour local time in HH:MM format
+          example: 22:00
+    OrgNotificationPreferences:
+      type: object
+      properties:
+        organizationId:
+          type: string
+          example: org_123
+        categories:
+          type: object
+          properties:
+            vault_failure:
+              type: boolean
+            milestone_reminder:
+              type: boolean
+            milestone_reminder_deferred:
+              type: boolean
+            milestone_reminder_processed:
+              type: boolean
+            milestone_digest:
+              type: boolean
+            saved_search_match:
+              type: boolean
+        channels:
+          type: object
+          properties:
+            email:
+              type: boolean
+      required:
+        - organizationId
+        - categories
+        - channels
+    UpdateOrgNotificationPreferences:
+      type: object
+      properties:
+        categories:
+          type: object
+          properties:
+            vault_failure:
+              type: boolean
+            milestone_reminder:
+              type: boolean
+            milestone_reminder_deferred:
+              type: boolean
+            milestone_reminder_processed:
+              type: boolean
+            milestone_digest:
+              type: boolean
+            saved_search_match:
+              type: boolean
+          additionalProperties: false
+        channels:
+          type: object
+          properties:
+            email:
+              type: boolean
+          additionalProperties: false
   parameters: {}
 paths:
   /api/health:
@@ -2066,14 +2261,24 @@ paths:
                   minLength: 16
                   maxLength: 1024
                   pattern: ^[A-Za-z0-9_-]+$
-                publicKey:
+                clientDataJSON:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                authenticatorData:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                signature:
                   type: string
                   minLength: 1
                   maxLength: 8192
               required:
                 - nonce
                 - credentialId
-                - publicKey
+                - clientDataJSON
+                - authenticatorData
+                - signature
       responses:
         "200":
           description: Assertion accepted
@@ -10543,6 +10748,748 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/notifications:
+    get:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: listNotificationsLegacy
+      summary: List the authenticated user’s notifications
+      description: Returns non-archived notifications, newest first, using cursor
+        pagination. The `status` and `includeArchived` filters are currently
+        rejected with 400 by the query parser.
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+            description: "`next_cursor` from the previous page"
+          required: false
+          description: "`next_cursor` from the previous page"
+          name: cursor
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+            description: Page size. Values above 100 are clamped to 100.
+          required: false
+          description: Page size. Values above 100 are clamped to 100.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Page of notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationListResponse"
+        "400":
+          description: Invalid cursor or query parameters
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/notifications:
+    get:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: listNotifications
+      summary: List the authenticated user’s notifications
+      description: Returns non-archived notifications, newest first, using cursor
+        pagination. The `status` and `includeArchived` filters are currently
+        rejected with 400 by the query parser.
+      parameters:
+        - schema:
+            type: string
+            description: "`next_cursor` from the previous page"
+          required: false
+          description: "`next_cursor` from the previous page"
+          name: cursor
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+            description: Page size. Values above 100 are clamped to 100.
+          required: false
+          description: Page size. Values above 100 are clamped to 100.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Page of notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationListResponse"
+        "400":
+          description: Invalid cursor or query parameters
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/notifications/{id}/read:
+    patch:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markNotificationReadLegacy
+      summary: Mark a notification as read
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Updated notification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "404":
+          description: Notification not found or not owned by the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/notifications/{id}/read:
+    patch:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markNotificationRead
+      summary: Mark a notification as read
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Updated notification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "404":
+          description: Notification not found or not owned by the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/notifications/read-all:
+    post:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markAllNotificationsReadLegacy
+      summary: Mark all of the authenticated user’s notifications as read
+      deprecated: true
+      responses:
+        "200":
+          description: Number of notifications updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+                required:
+                  - updated
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/notifications/read-all:
+    post:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markAllNotificationsRead
+      summary: Mark all of the authenticated user’s notifications as read
+      responses:
+        "200":
+          description: Number of notifications updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+                required:
+                  - updated
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/users/me/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getUserNotificationPreferencesLegacy
+      summary: Get the authenticated user’s notification preferences
+      description: Returns default preferences when none are stored.
+      deprecated: true
+      responses:
+        "200":
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateUserNotificationPreferencesLegacy
+      summary: Update the authenticated user’s notification preferences
+      description: Creates or updates preferences. Omitted fields keep their current
+        or default value.
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserNotificationPreferences"
+      responses:
+        "200":
+          description: Updated notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "400":
+          description: Invalid timezone, flag, or quiet-hours time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    delete:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: resetUserNotificationPreferencesLegacy
+      summary: Reset the authenticated user’s notification preferences
+      description: Deletes stored preferences and returns the defaults.
+      deprecated: true
+      responses:
+        "200":
+          description: Default notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/users/me/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getUserNotificationPreferences
+      summary: Get the authenticated user’s notification preferences
+      description: Returns default preferences when none are stored.
+      responses:
+        "200":
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateUserNotificationPreferences
+      summary: Update the authenticated user’s notification preferences
+      description: Creates or updates preferences. Omitted fields keep their current
+        or default value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserNotificationPreferences"
+      responses:
+        "200":
+          description: Updated notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "400":
+          description: Invalid timezone, flag, or quiet-hours time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    delete:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: resetUserNotificationPreferences
+      summary: Reset the authenticated user’s notification preferences
+      description: Deletes stored preferences and returns the defaults.
+      responses:
+        "200":
+          description: Default notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/orgs/{orgId}/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getOrgNotificationPreferencesLegacy
+      summary: Get an organization’s notification preferences
+      description: "Available to any organization member. Note: the router is
+        currently mounted only under `/api/users/me/notification-preferences`,
+        so this operation is not yet reachable at the documented organization
+        path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      deprecated: true
+      responses:
+        "200":
+          description: Resolved organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateOrgNotificationPreferencesLegacy
+      summary: Update an organization’s notification preferences
+      description: "Requires the owner or admin role. Note: the router is currently
+        mounted only under `/api/users/me/notification-preferences`, so this
+        operation is not yet reachable at the documented organization path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrgNotificationPreferences"
+      responses:
+        "200":
+          description: Updated organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "400":
+          description: Invalid body, or unknown category or channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Requires the organization owner or admin role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/orgs/{orgId}/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getOrgNotificationPreferences
+      summary: Get an organization’s notification preferences
+      description: "Available to any organization member. Note: the router is
+        currently mounted only under `/api/users/me/notification-preferences`,
+        so this operation is not yet reachable at the documented organization
+        path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      responses:
+        "200":
+          description: Resolved organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateOrgNotificationPreferences
+      summary: Update an organization’s notification preferences
+      description: "Requires the owner or admin role. Note: the router is currently
+        mounted only under `/api/users/me/notification-preferences`, so this
+        operation is not yet reachable at the documented organization path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrgNotificationPreferences"
+      responses:
+        "200":
+          description: Updated organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "400":
+          description: Invalid body, or unknown category or channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Requires the organization owner or admin role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
           content:
             application/json:
               schema:

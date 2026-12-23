@@ -20,6 +20,8 @@ import {
 } from '../lib/apiCredentialSchemas.js'
 import { milestoneSchema } from '../services/vaultValidation.js'
 import { DISPUTE_RESOLUTION_TARGETS } from '../types/vault.js'
+import type { NotificationCategory, NotificationChannel } from '../models/notificationPreferences.js'
+import { isValidTimeFormat, isValidTimezone } from '../utils/quietHours.js'
 
 extendZodWithOpenApi(z)
 
@@ -4397,6 +4399,272 @@ registry.registerPath({
     401: adminWebhookError,
     403: adminWebhookError,
     404: adminWebhookError,
+  },
+})
+
+// ==================== NOTIFICATIONS & NOTIFICATION PREFERENCES ====================
+// Routes from src/routes/notifications.ts and src/routes/notificationPreferences.ts.
+// Neither router validates with zod, so these schemas mirror the inline checks and
+// reuse the same validators and key types.
+
+export const NotificationSchema = registry.register(
+  'Notification',
+  z.object({
+    id: z.string().uuid(),
+    user_id: z.string().openapi({ example: 'user_123' }),
+    type: z.string().openapi({ example: 'vault_failure' }),
+    title: z.string(),
+    message: z.string(),
+    data: z.record(z.string(), z.unknown()).nullable(),
+    idempotency_key: z.string().nullable(),
+    read_at: z.string().datetime().nullable(),
+    archived_at: z.string().datetime().nullable(),
+    created_at: z.string().datetime(),
+  }),
+)
+
+export const NotificationListResponseSchema = registry.register(
+  'NotificationListResponse',
+  z.object({
+    data: z.array(NotificationSchema),
+    pagination: z.object({
+      ...PaginationCursor.shape,
+      cursor: z.string().nullable().optional().openapi({
+        description: 'Cursor supplied with this request, or null for the first page.',
+      }),
+    }),
+  }),
+)
+
+const storedQuietHoursTime = z.string().openapi({
+  description: 'Local time. Defaults use HH:MM; stored values may include seconds (HH:MM:SS).',
+  example: '22:00',
+})
+const preferenceTimestamp = z.string().openapi({
+  description: 'Timestamp string; not guaranteed to be ISO 8601.',
+})
+
+export const UserNotificationPreferencesSchema = registry.register(
+  'UserNotificationPreferences',
+  z.object({
+    id: z.string().nullable().openapi({
+      description: 'Null when nothing is stored for the user and defaults are returned.',
+    }),
+    user_id: z.string().openapi({ example: 'user_123' }),
+    timezone: z.string().openapi({ description: 'IANA timezone identifier', example: 'UTC' }),
+    quiet_hours_enabled: z.boolean(),
+    quiet_hours_start: storedQuietHoursTime,
+    quiet_hours_end: storedQuietHoursTime,
+    created_at: preferenceTimestamp,
+    updated_at: preferenceTimestamp,
+  }),
+)
+
+const quietHoursTimeInput = z.string().refine(isValidTimeFormat).optional().openapi({
+  description: '24-hour local time in HH:MM format',
+  pattern: '^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$',
+  example: '22:00',
+})
+
+export const UpdateUserNotificationPreferencesSchema = registry.register(
+  'UpdateUserNotificationPreferences',
+  z.object({
+    timezone: z.string().refine(isValidTimezone).optional().openapi({
+      description: 'IANA timezone identifier',
+      example: 'America/New_York',
+    }),
+    quiet_hours_enabled: z.boolean().optional(),
+    quiet_hours_start: quietHoursTimeInput,
+    quiet_hours_end: quietHoursTimeInput,
+  }),
+)
+
+// Typed against the model's key unions so a new category or channel fails type-checking
+// here. The import is type-only because the model module opens the database.
+const orgPreferenceCategories: Record<NotificationCategory, z.ZodOptional<z.ZodBoolean>> = {
+  vault_failure: z.boolean().optional(),
+  milestone_reminder: z.boolean().optional(),
+  milestone_reminder_deferred: z.boolean().optional(),
+  milestone_reminder_processed: z.boolean().optional(),
+  milestone_digest: z.boolean().optional(),
+  saved_search_match: z.boolean().optional(),
+}
+const orgPreferenceChannels: Record<NotificationChannel, z.ZodOptional<z.ZodBoolean>> = {
+  email: z.boolean().optional(),
+}
+
+export const OrgNotificationPreferencesSchema = registry.register(
+  'OrgNotificationPreferences',
+  z.object({
+    organizationId: z.string().openapi({ example: 'org_123' }),
+    categories: z.object(orgPreferenceCategories),
+    channels: z.object(orgPreferenceChannels),
+  }),
+)
+
+export const UpdateOrgNotificationPreferencesSchema = registry.register(
+  'UpdateOrgNotificationPreferences',
+  z.object({
+    categories: z.strictObject(orgPreferenceCategories).optional(),
+    channels: z.strictObject(orgPreferenceChannels).optional(),
+  }),
+)
+
+// `authenticate` and `queryParser` respond with a string error; everything else goes
+// through the central error handler and uses ErrorEnvelope.
+const notificationMixedError = (description: string) =>
+  jsonResponse(description, z.union([ErrorEnvelope, stringError]))
+const notificationUnauthorized = notificationMixedError('Missing, invalid, or expired bearer token')
+
+const notificationOperations = {
+  tags: ['Notifications'],
+  security: [{ bearerAuth: [] }],
+  servers: [{ url: '/' }],
+}
+const notificationPreferenceOperations = {
+  ...notificationOperations,
+  tags: ['Notifications', 'Notification Preferences'],
+}
+
+// Same legacy + /api/v1 pair that mountVersionedRoute mounts.
+const registerNotificationPath = registerApiKeyPath
+
+registerNotificationPath({
+  ...notificationOperations,
+  method: 'get',
+  path: '/api/notifications',
+  operationId: 'listNotifications',
+  summary: 'List the authenticated user’s notifications',
+  description:
+    'Returns non-archived notifications, newest first, using cursor pagination. The `status` and ' +
+    '`includeArchived` filters are currently rejected with 400 by the query parser.',
+  request: {
+    query: z.object({
+      cursor: z.string().optional().openapi({ description: '`next_cursor` from the previous page' }),
+      limit: z.number().int().min(1).max(100).default(20).openapi({
+        description: 'Page size. Values above 100 are clamped to 100.',
+      }),
+    }),
+  },
+  responses: {
+    200: jsonResponse('Page of notifications', NotificationListResponseSchema),
+    400: notificationMixedError('Invalid cursor or query parameters'),
+    401: notificationUnauthorized,
+  },
+})
+
+registerNotificationPath({
+  ...notificationOperations,
+  method: 'patch',
+  path: '/api/notifications/{id}/read',
+  operationId: 'markNotificationRead',
+  summary: 'Mark a notification as read',
+  request: { params: z.object({ id: z.string().uuid() }) },
+  responses: {
+    200: jsonResponse('Updated notification', NotificationSchema),
+    401: notificationUnauthorized,
+    404: jsonResponse('Notification not found or not owned by the caller', ErrorEnvelope),
+  },
+})
+
+registerNotificationPath({
+  ...notificationOperations,
+  method: 'post',
+  path: '/api/notifications/read-all',
+  operationId: 'markAllNotificationsRead',
+  summary: 'Mark all of the authenticated user’s notifications as read',
+  responses: {
+    200: jsonResponse('Number of notifications updated', z.object({ updated: z.number().int() })),
+    401: notificationUnauthorized,
+  },
+})
+
+registerNotificationPath({
+  ...notificationPreferenceOperations,
+  method: 'get',
+  path: '/api/users/me/notification-preferences',
+  operationId: 'getUserNotificationPreferences',
+  summary: 'Get the authenticated user’s notification preferences',
+  description: 'Returns default preferences when none are stored.',
+  responses: {
+    200: jsonResponse('Notification preferences', UserNotificationPreferencesSchema),
+    401: notificationUnauthorized,
+  },
+})
+
+registerNotificationPath({
+  ...notificationPreferenceOperations,
+  method: 'put',
+  path: '/api/users/me/notification-preferences',
+  operationId: 'updateUserNotificationPreferences',
+  summary: 'Update the authenticated user’s notification preferences',
+  description: 'Creates or updates preferences. Omitted fields keep their current or default value.',
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: UpdateUserNotificationPreferencesSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Updated notification preferences', UserNotificationPreferencesSchema),
+    400: jsonResponse('Invalid timezone, flag, or quiet-hours time', ErrorEnvelope),
+    401: notificationUnauthorized,
+  },
+})
+
+registerNotificationPath({
+  ...notificationPreferenceOperations,
+  method: 'delete',
+  path: '/api/users/me/notification-preferences',
+  operationId: 'resetUserNotificationPreferences',
+  summary: 'Reset the authenticated user’s notification preferences',
+  description: 'Deletes stored preferences and returns the defaults.',
+  responses: {
+    200: jsonResponse('Default notification preferences', UserNotificationPreferencesSchema),
+    401: notificationUnauthorized,
+  },
+})
+
+const ORG_PREFERENCES_MOUNT_NOTE =
+  'Note: the router is currently mounted only under `/api/users/me/notification-preferences`, so this ' +
+  'operation is not yet reachable at the documented organization path.'
+
+registerNotificationPath({
+  ...notificationPreferenceOperations,
+  method: 'get',
+  path: '/api/orgs/{orgId}/notification-preferences',
+  operationId: 'getOrgNotificationPreferences',
+  summary: 'Get an organization’s notification preferences',
+  description: `Available to any organization member. ${ORG_PREFERENCES_MOUNT_NOTE}`,
+  parameters: [ORG_ID_PARAM],
+  responses: {
+    200: jsonResponse('Resolved organization preferences', OrgNotificationPreferencesSchema),
+    401: notificationUnauthorized,
+    403: jsonResponse('Not a member of this organization', ErrorEnvelope),
+    404: jsonResponse('Organization not found', ErrorEnvelope),
+  },
+})
+
+registerNotificationPath({
+  ...notificationPreferenceOperations,
+  method: 'put',
+  path: '/api/orgs/{orgId}/notification-preferences',
+  operationId: 'updateOrgNotificationPreferences',
+  summary: 'Update an organization’s notification preferences',
+  description: `Requires the owner or admin role. ${ORG_PREFERENCES_MOUNT_NOTE}`,
+  parameters: [ORG_ID_PARAM],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: UpdateOrgNotificationPreferencesSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Updated organization preferences', OrgNotificationPreferencesSchema),
+    400: jsonResponse('Invalid body, or unknown category or channel', ErrorEnvelope),
+    401: notificationUnauthorized,
+    403: jsonResponse('Requires the organization owner or admin role', ErrorEnvelope),
+    404: jsonResponse('Organization not found', ErrorEnvelope),
   },
 })
 
