@@ -26,6 +26,7 @@ import { etagMatches } from '../utils/etag.js'
 import type { PersistedVault, VaultCreateResponse } from '../types/vaults.js'
 import { DISPUTE_RESOLUTION_TARGETS, type DisputeResolutionTarget } from '../types/vault.js'
 import { requireVaultReadAccess, resolveVaultActor } from '../services/vaultAccess.js'
+import { createVaultPrefillFromVault } from '../utils/vaultPrefill.js'
 
 export const vaultsRouter = Router()
 
@@ -230,6 +231,34 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
     res.status(500).json({ error: 'Failed to create vault.' })
   }
 })
+
+// ─── GET /api/vaults/:id/template ────────────────────────────────────────────
+
+// GET /api/vaults/:id/template
+// Returns the clone prefill payload (amount, verifier, destinations and
+// milestones only) using the same read guards and 404 behaviour as the detail
+// route.
+vaultsRouter.get(
+  '/:id/template',
+  authenticate,
+  requireScopes(ApiScope.ReadVaults),
+  requireValidVaultId,
+  requireVaultReadAccess,
+  async (req: Request, res: Response) => {
+    try {
+      const vault = (res.locals.vault as PersistedVault) ?? (await getVaultById(req.params.id))
+
+      if (!vault) {
+        res.status(404).json({ error: 'Vault not found' })
+        return
+      }
+
+      res.json(createVaultPrefillFromVault(vault).createVaultPrefill)
+    } catch (_err) {
+      res.status(500).json({ error: 'Failed to fetch vault template' })
+    }
+  },
+)
 
 // ─── GET /api/vaults/:id ─────────────────────────────────────────────────────
 
