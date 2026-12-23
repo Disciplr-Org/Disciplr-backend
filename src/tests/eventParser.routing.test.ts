@@ -1,7 +1,12 @@
 import { describe, expect, it } from '@jest/globals'
+import { nativeToScVal } from '@stellar/stellar-sdk'
 import { parseHorizonEvent } from '../services/eventParser.js'
-import { createRawHorizonEvent } from './fixtures/horizonEvents.js'
-import type { ValidationEventPayload, VaultEventPayload } from '../types/horizonSync.js'
+import { createRawHorizonEvent, mockDeadlineExtendedEvent } from './fixtures/horizonEvents.js'
+import type {
+  DeadlineExtendedEventPayload,
+  ValidationEventPayload,
+  VaultEventPayload,
+} from '../types/horizonSync.js'
 
 const VAULT_ID = '550e8400-e29b-41d4-a716-446655440100'
 
@@ -75,6 +80,75 @@ describe('eventParser deterministic routing and validation', () => {
     expect(payload.validatorAddress).toBe('GVALIDATORADDRESS')
     expect(payload.validationResult).toBe('approved')
     expect(payload.evidenceHash).toBe('hash-789')
+  })
+
+  it('parses a deadline_extended event instead of skipping it as informational', () => {
+    const payload = mockDeadlineExtendedEvent.payload as DeadlineExtendedEventPayload
+
+    const rawEvent = createRawHorizonEvent(
+      'deadline_extended',
+      {
+        vaultId: payload.vaultId,
+        oldEndTimestamp: payload.oldEndTimestamp.toISOString(),
+        newEndTimestamp: payload.newEndTimestamp.toISOString()
+      },
+      { topic: ['deadline_extended', payload.vaultId] }
+    )
+
+    const result = parseHorizonEvent(rawEvent)
+
+    expect(result.success).toBe(true)
+    if (!result.success) return
+
+    expect(result.event.eventType).toBe('deadline_extended')
+    const parsed = result.event.payload as DeadlineExtendedEventPayload
+    expect(parsed.vaultId).toBe(payload.vaultId)
+    expect(parsed.oldEndTimestamp.toISOString()).toBe(payload.oldEndTimestamp.toISOString())
+    expect(parsed.newEndTimestamp.toISOString()).toBe(payload.newEndTimestamp.toISOString())
+  })
+
+  it('decodes the on-chain (old_end, new_end) u64 tuple and takes the vault id from the topic', () => {
+    const oldEnd = 1_767_225_600n // 2026-01-01T00:00:00Z
+    const newEnd = 1_769_904_000n // 2026-02-01T00:00:00Z
+    const vaultId = '550e8400-e29b-41d4-a716-446655440200'
+
+    const rawEvent = createRawHorizonEvent(
+      'deadline_extended',
+      {},
+      {
+        topic: ['deadline_extended', vaultId],
+        value: { xdr: nativeToScVal([oldEnd, newEnd], { type: 'u64' }).toXDR('base64') }
+      }
+    )
+
+    const result = parseHorizonEvent(rawEvent)
+
+    expect(result.success).toBe(true)
+    if (!result.success) return
+
+    const parsed = result.event.payload as DeadlineExtendedEventPayload
+    expect(parsed.vaultId).toBe(vaultId)
+    expect(parsed.oldEndTimestamp.toISOString()).toBe('2026-01-01T00:00:00.000Z')
+    expect(parsed.newEndTimestamp.toISOString()).toBe('2026-02-01T00:00:00.000Z')
+  })
+
+  it('rejects a deadline_extended event whose new deadline is not later', () => {
+    const vaultId = '550e8400-e29b-41d4-a716-446655440201'
+
+    const rawEvent = createRawHorizonEvent(
+      'deadline_extended',
+      {
+        vaultId,
+        oldEndTimestamp: '2026-02-01T00:00:00.000Z',
+        newEndTimestamp: '2026-02-01T00:00:00.000Z'
+      },
+      { topic: ['deadline_extended', vaultId] }
+    )
+
+    const result = parseHorizonEvent(rawEvent)
+
+    expect(result.success).toBe(false)
+    expect(result).toMatchObject({ error: expect.stringContaining('Failed to parse payload') })
   })
 
   it('returns a structured parse failure for malformed required payload fields', () => {
