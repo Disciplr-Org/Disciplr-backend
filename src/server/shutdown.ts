@@ -13,6 +13,7 @@ export interface ShutdownOptions {
   server: Server;
   jobSystem: BackgroundJobSystem;
   etlWorker: ETLWorker;
+  stopSchedulers?: () => void | Promise<void>;
   closeDb: () => void | Promise<void>;
   // Injectable so tests can exercise the full success/failure path without
   // terminating the test runner process itself. Defaults to the real
@@ -44,7 +45,14 @@ export interface ShutdownOptions {
  * to allow the drain phase to complete before sockets are naturally destroyed.
  */
 export function createShutdownHandler(options: ShutdownOptions) {
-  const { server, jobSystem, etlWorker, closeDb, exit = process.exit.bind(process) } = options;
+  const {
+    server,
+    jobSystem,
+    etlWorker,
+    stopSchedulers,
+    closeDb,
+    exit = process.exit.bind(process),
+  } = options;
   let shuttingDown = false;
   // Track open sockets so we can force-close them if the drain deadline expires
   const sockets = new Set<any>();
@@ -65,6 +73,16 @@ export function createShutdownHandler(options: ShutdownOptions) {
       // 1. Stop ETL Worker
       console.log("[Shutdown] Stopping ETL worker...");
       await etlWorker.stop();
+
+      // 1.2 Stop background schedulers before draining so no new ticks fire
+      if (stopSchedulers) {
+        try {
+          console.log("[Shutdown] Stopping schedulers...");
+          await stopSchedulers();
+        } catch (error) {
+          console.error("[Shutdown] Failed to stop schedulers:", error);
+        }
+      }
 
       // 1.5 Enter HTTP drain mode: stop accepting new requests at middleware level
       try {
