@@ -2507,6 +2507,98 @@ registerApiKeyPath({
   },
 })
 
+const apiKeyUsageOperation = {
+  method: 'get' as const,
+  path: '/api/orgs/{orgId}/api-keys/usage',
+  operationId: 'getOrgApiKeyUsage',
+  summary: 'Get API key usage for an organization',
+  tags: ['API Keys'],
+  security: [{ bearerAuth: [] }],
+  servers: [{ url: '/' }],
+  request: {
+    params: z.object({ orgId: z.string().uuid() }),
+  },
+  responses: {
+    200: jsonResponse('API key usage metrics for the organization', z.object({
+      usage: z.array(z.object({
+        id: z.string(),
+        label: z.string(),
+        scopes: z.array(z.nativeEnum(ApiScope)),
+        createdAt: z.string().datetime(),
+        revokedAt: z.string().datetime().nullable(),
+        expiresAt: z.string().datetime().nullable(),
+        lastUsedAt: z.string().datetime().nullable(),
+        requestCount: z.number().int(),
+        lastIp: z.string().nullable(),
+      })),
+    })),
+    401: unauthorized,
+    403: jsonResponse('Caller is not an organization owner or admin', ErrorEnvelope),
+    404: jsonResponse('Organization not found', ErrorEnvelope),
+    500: unexpectedError,
+  },
+}
+
+registry.registerPath({
+  ...apiKeyUsageOperation,
+  operationId: `${apiKeyUsageOperation.operationId}Legacy`,
+  deprecated: true,
+})
+registry.registerPath({
+  ...apiKeyUsageOperation,
+  path: apiKeyUsageOperation.path.replace('/api/', '/api/v1/'),
+})
+
+const adminVaultReplayOperation = {
+  method: 'post' as const,
+  path: '/api/admin/vaults/{id}/replay-events',
+  operationId: 'replayVaultEvents',
+  summary: 'Replay webhook events for a vault',
+  description: 'Requires JWT authentication and the ADMIN role. Requests are rate limited.',
+  tags: ['Admin'],
+  security: [{ bearerAuth: [] }],
+  servers: [{ url: '/' }],
+  request: {
+    params: z.object({ id: z.string() }),
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: z.object({
+            subscriber_id: z.string().optional(),
+            limit: z.number().int().optional(),
+            offset: z.number().int().optional(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Vault events replayed', z.object({
+      replayed: z.literal(true),
+      count: z.number().int(),
+      has_more: z.boolean(),
+      limit: z.number().int(),
+      offset: z.number().int(),
+    })),
+    400: jsonResponse('Invalid replay parameters', stringError),
+    401: unauthorized,
+    403: jsonResponse('Caller is not an admin', ErrorEnvelope),
+    429: rateLimited,
+    500: jsonResponse('Vault event replay failed', stringError),
+  },
+}
+
+registry.registerPath({
+  ...adminVaultReplayOperation,
+  operationId: `${adminVaultReplayOperation.operationId}Legacy`,
+  deprecated: true,
+})
+registry.registerPath({
+  ...adminVaultReplayOperation,
+  path: adminVaultReplayOperation.path.replace('/api/', '/api/v1/'),
+})
+
 const oauthNoCacheHeaders = {
   'Cache-Control': { schema: { type: 'string' as const, enum: ['no-store'] } },
   Pragma: { schema: { type: 'string' as const, enum: ['no-cache'] } },

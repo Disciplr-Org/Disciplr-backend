@@ -20,9 +20,9 @@ import { orgAnalyticsRouter } from './routes/orgAnalytics.js'
 import { orgMembersRouter } from './routes/orgMembers.js'
 import { adminRouter } from './routes/admin.js'
 import { adminVerifiersRouter } from './routes/adminVerifiers.js'
-import { adminWebhooksRouter } from './routes/adminWebhooks.js'
+import { adminVaultReplayRouter, adminWebhooksRouter } from './routes/adminWebhooks.js'
 import { verificationsRouter } from './routes/verifications.js'
-import { apiKeysRouter } from './routes/apiKeys.js'
+import { apiKeyUsageRouter, apiKeysRouter } from './routes/apiKeys.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { notificationPreferencesRouter } from './routes/notificationPreferences.js'
 import { webhookRouter } from './routes/webhooks.js' // Fixed to singular to avoid TS2724
@@ -77,10 +77,12 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/orgs', '/api/v1/orgs', orgAnalyticsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgMembersRouter)
   mountVersionedRoute(app, '/api/orgs', '/api/v1/orgs', orgMembersRouter)
+  mountVersionedRoute(app, '/api/orgs/:orgId/api-keys/usage', '/api/v1/orgs/:orgId/api-keys/usage', apiKeyUsageRouter)
   mountVersionedRoute(app, '/api/organizations/:orgId/graphql', '/api/v1/organizations/:orgId/graphql', graphqlRouter)
   mountVersionedRoute(app, '/api/admin', '/api/v1/admin', adminRouter)
   mountVersionedRoute(app, '/api/admin/verifiers', '/api/v1/admin/verifiers', adminVerifiersRouter)
   mountVersionedRoute(app, '/api/admin/webhooks', '/api/v1/admin/webhooks', adminWebhooksRouter)
+  mountVersionedRoute(app, '/api/admin/vaults', '/api/v1/admin/vaults', adminVaultReplayRouter)
   mountVersionedRoute(app, '/api/verifications', '/api/v1/verifications', verificationsRouter)
   mountVersionedRoute(app, '/api/api-keys', '/api/v1/api-keys', apiKeysRouter)
   mountVersionedRoute(app, '/api/notifications', '/api/v1/notifications', notificationsRouter)
