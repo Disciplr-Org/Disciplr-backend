@@ -8,7 +8,7 @@ echo "Building accountability_vault contract with stellar CLI..."
 # We use the optimized profile specified in Cargo.toml
 stellar contract build
 
-WASM_PATH="target/wasm32-unknown-unknown/release/accountability_vault.wasm"
+WASM_PATH="${1:-${WASM_PATH:-target/wasm32v1-none/release/accountability_vault.wasm}}"
 
 if [ ! -f "$WASM_PATH" ]; then
   echo "Error: Artifact $WASM_PATH not found after build."

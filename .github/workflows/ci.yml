@@ -3,8 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - 'contracts/**'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'contracts/**'
+      - '.github/workflows/ci.yml'
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -132,3 +138,52 @@ jobs:
 
       - name: Audit production dependencies (high+)
         run: npm audit --omit=dev --audit-level=high
+
+  contracts:
+    name: Contracts (fmt, clippy, test, snapshots, wasm size)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.84.0
+          targets: wasm32v1-none
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and contracts target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo
+            contracts/target
+          key: ${{ runner.os }}-cargo-contracts-${{ hashFiles('contracts/Cargo.lock', 'contracts/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-contracts-
+
+      - name: Install stellar CLI (pinned)
+        run: cargo install --locked stellar-cli --version 22.0.1
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy -p accountability_vault --all-targets -- -D warnings
+
+      - name: Run contract tests
+        run: cargo test -p accountability_vault
+
+      - name: Check snapshots
+        run: accountability_vault/scripts/check_snapshots.sh
+
+      - name: Build contracts wasm
+        run: stellar contract build
+
+      - name: Check wasm size budget
+        run: bash build-size-check.sh

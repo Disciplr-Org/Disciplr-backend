@@ -130,10 +130,7 @@ fn test_withdraw_after_deadline_rejected_then_slash_succeeds() {
     let token_client = token::Client::new(&s.env, &s.token);
     assert_eq!(token_client.balance(&s.creator), 0);
     assert_eq!(token_client.balance(&s.failure), 500);
-    assert_eq!(
-        s.contract.get_vault(&s.vault_id).status,
-        VaultStatus::Failed
-    );
+    assert_eq!(s.contract.get_vault(&s.vault_id).status, VaultStatus::Failed);
 }
 
 #[test]
@@ -179,10 +176,7 @@ fn test_withdraw_after_grace_before_deadline_rejected() {
         token_client.balance(&s.contract.address),
         contract_balance_before
     );
-    assert_eq!(
-        s.contract.get_vault(&s.vault_id).status,
-        VaultStatus::Active
-    );
+    assert_eq!(s.contract.get_vault(&s.vault_id).status, VaultStatus::Active);
 }
 
 #[test]
@@ -217,9 +211,7 @@ fn test_withdraw_blocked_when_paused_or_disputed() {
     paused
         .contract
         .emergency_pause(&paused.vault_id, &paused.guardian, &100);
-    let paused_result = paused
-        .contract
-        .try_withdraw(&paused.vault_id, &paused.creator);
+    let paused_result = paused.contract.try_withdraw(&paused.vault_id, &paused.creator);
     assert_eq!(paused_result, Err(Ok(Error::Paused)));
 
     let disputed = setup(&[100], &[500]);
@@ -286,10 +278,7 @@ fn test_double_slash_after_miss_fails() {
     let second = s.contract.try_slash_on_miss(&s.vault_id);
 
     assert!(matches!(second, Err(Ok(Error::NotActive))));
-    assert_eq!(
-        s.contract.get_vault(&s.vault_id).status,
-        VaultStatus::Failed
-    );
+    assert_eq!(s.contract.get_vault(&s.vault_id).status, VaultStatus::Failed);
 }
 
 #[test]
@@ -393,8 +382,12 @@ fn claim_all_milestones_sequentially(offsets: &[u64], amounts: &[i128]) -> Vault
 
     // Verify every milestone.
     for i in 0..amounts.len() {
-        s.contract
-            .check_in(&s.vault_id, &s.verifier, &(i as u32), &evidence_hash(&s.env, i as u8));
+        s.contract.check_in(
+            &s.vault_id,
+            &s.verifier,
+            &(i as u32),
+            &evidence_hash(&s.env, i as u8),
+        );
     }
 
     // Claim milestones one at a time and assert intermediate solvency.
@@ -404,7 +397,8 @@ fn claim_all_milestones_sequentially(offsets: &[u64], amounts: &[i128]) -> Vault
 
     let mut released_so_far: i128 = 0;
     for (i, &amount) in amounts.iter().enumerate() {
-        s.contract.claim_milestone(&s.vault_id, &s.creator, &(i as u32));
+        s.contract
+            .claim_milestone(&s.vault_id, &s.creator, &(i as u32));
         released_so_far += amount;
 
         let vault = s.contract.get_vault(&s.vault_id);
@@ -458,8 +452,8 @@ fn test_boundary_single_milestone_large_amount() {
 fn test_boundary_two_milestones_sum_near_max() {
     // Two milestones whose sum is close to i128::MAX.
     // i128::MAX = 170_141_183_460_469_231_731_687_303_715_884_105_727
-    let half = i128::MAX / 2;            // 85_070_591_730_234_615_865_843_651_857_942_052_863
-    let other_half = i128::MAX - half;   // 85_070_591_730_234_615_865_843_651_857_942_052_864
+    let half = i128::MAX / 2; // 85_070_591_730_234_615_865_843_651_857_942_052_863
+    let other_half = i128::MAX - half; // 85_070_591_730_234_615_865_843_651_857_942_052_864
     assert_eq!(half + other_half, i128::MAX);
 
     let s = setup(&[100, 200], &[half, other_half]);
@@ -486,7 +480,9 @@ fn test_boundary_uneven_three_way_split() {
 fn test_boundary_uneven_seven_way_split() {
     // 1_000_000 across 7 milestones. 1_000_000 / 7 = 142_857 rem 1.
     // Distribute as: 6 × 142_857 + 1 × 142_858 = 1_000_000.
-    let amounts: [i128; 7] = [142_857, 142_857, 142_857, 142_857, 142_857, 142_857, 142_858];
+    let amounts: [i128; 7] = [
+        142_857, 142_857, 142_857, 142_857, 142_857, 142_857, 142_858,
+    ];
     let offsets: [u64; 7] = [10, 20, 30, 40, 50, 60, 70];
     assert_eq!(amounts.iter().sum::<i128>(), 1_000_000);
 
@@ -857,9 +853,7 @@ fn test_boundary_double_claim_milestone_rejected() {
 
     s.contract.claim_milestone(&s.vault_id, &s.creator, &0);
 
-    let result = s
-        .contract
-        .try_claim_milestone(&s.vault_id, &s.creator, &0);
+    let result = s.contract.try_claim_milestone(&s.vault_id, &s.creator, &0);
     // Second claim should fail because vault is now Completed (single milestone).
     assert!(result.is_err());
 }
