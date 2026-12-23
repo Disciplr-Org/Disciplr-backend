@@ -26,6 +26,7 @@ import { apiKeysRouter } from './routes/apiKeys.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { notificationPreferencesRouter } from './routes/notificationPreferences.js'
 import { webhookRouter } from './routes/webhooks.js' // Fixed to singular to avoid TS2724
+import enterpriseRouter from './routes/enterpriseRoutes.js'
 import { graphqlRouter } from './routes/graphql.js'
 import { createNotificationService, NotificationService } from './services/notifications/factory.js'
 import { withRequestPrisma } from './middleware/withRequestPrisma.js'
@@ -86,6 +87,7 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/notifications', '/api/v1/notifications', notificationsRouter)
   mountVersionedRoute(app, '/api/users/me/notification-preferences', '/api/v1/users/me/notification-preferences', notificationPreferencesRouter)
   mountVersionedRoute(app, '/api/webhooks', '/api/v1/webhooks', webhookRouter)
+  mountVersionedRoute(app, '/api/enterprise', '/api/v1/enterprise', enterpriseRouter)
 
   // Catch-all 404 and uniform error shape – must be registered after all routes.
   app.use(notFound);
