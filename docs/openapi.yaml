@@ -1224,6 +1224,283 @@ components:
         - scopes
         - createdAt
         - revokedAt
+    PrepareConfirmationRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - horizon.cursor.reset
+            - embeddings.force_resync
+            - user.hard_delete
+            - user.soft_delete
+          description: "Destructive action being authorized. Actions listed in
+            DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+            different admin to approve."
+          example: user.hard_delete
+        scope:
+          type: string
+          description: Optional resource identifier (for example a target user id) stored
+            for the audit trail
+          example: user-123
+      required:
+        - action
+    PrepareConfirmationResponse:
+      type: object
+      properties:
+        tokenId:
+          type: string
+          format: uuid
+          description: Confirmation token id; pass it in x-confirmation-token (or
+            confirmationToken in the body) to the guarded route
+        action:
+          type: string
+          enum:
+            - horizon.cursor.reset
+            - embeddings.force_resync
+            - user.hard_delete
+            - user.soft_delete
+          description: "Destructive action being authorized. Actions listed in
+            DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+            different admin to approve."
+          example: user.hard_delete
+        scope:
+          type:
+            - string
+            - "null"
+        expiresAt:
+          type: string
+          format: date-time
+          description: Expiry timestamp. Tokens live 5 minutes for single-control actions
+            and 15 minutes for dual-control actions.
+        dualControlRequired:
+          type: boolean
+          description: When true, a different admin must approve the token before it can
+            be consumed.
+        approveUrl:
+          type: string
+          description: Present only when dualControlRequired is true; route to approve the
+            token.
+          example: /api/admin/confirm/approve/00000000-0000-0000-0000-000000000000
+      required:
+        - tokenId
+        - action
+        - scope
+        - expiresAt
+        - dualControlRequired
+    ApproveConfirmationResponse:
+      type: object
+      properties:
+        tokenId:
+          type: string
+        action:
+          type: string
+        approvedBy:
+          type: string
+          description: Admin user id that approved the token (different from the preparer)
+        approvedAt:
+          type: string
+          format: date-time
+      required:
+        - tokenId
+        - action
+        - approvedBy
+        - approvedAt
+    AdminSecurityErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: self_approval_not_allowed
+        validActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - horizon.cursor.reset
+              - embeddings.force_resync
+              - user.hard_delete
+              - user.soft_delete
+            description: "Destructive action being authorized. Actions listed in
+              DUAL_CONTROL_ACTIONS (default: user.hard_delete) require a second,
+              different admin to approve."
+            example: user.hard_delete
+          description: Returned on prepare validation errors
+      required:
+        - error
+    ImpersonationResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+          description: Short-lived impersonation access token
+        expiresAt:
+          type: string
+          format: date-time
+        userId:
+          type: string
+          description: Impersonated user id
+        role:
+          type: string
+          description: Role of the impersonated user
+          example: USER
+      required:
+        - accessToken
+        - expiresAt
+        - userId
+        - role
+    AuditLogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        actor_user_id:
+          type: string
+        organization_id:
+          type:
+            - string
+            - "null"
+        chain_seq:
+          anyOf:
+            - type: string
+            - type: number
+        action:
+          type: string
+        target_type:
+          type: string
+        target_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: {}
+        created_at:
+          type: string
+          format: date-time
+        prev_hash:
+          type:
+            - string
+            - "null"
+        row_hash:
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - actor_user_id
+        - action
+        - target_type
+        - target_id
+        - metadata
+        - created_at
+    AuditLogIntegrityFailure:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Audit log row id where the chain broke
+        index:
+          type: integer
+          description: Zero-based position of the row in chain order
+        reason:
+          type: string
+          enum:
+            - missing_hash
+            - prev_hash_mismatch
+            - row_hash_mismatch
+            - fork_detected
+        expected:
+          type: string
+          description: Expected hash value when applicable
+        actual:
+          type:
+            - string
+            - "null"
+          description: Observed hash value when applicable
+      required:
+        - id
+        - index
+        - reason
+    AuditLogVerificationResult:
+      type: object
+      properties:
+        organization_id:
+          type:
+            - string
+            - "null"
+          description: Organization chain that was verified, or null for the legacy
+            null-organization chain
+        verified:
+          type: boolean
+          description: True when the whole chain is intact
+        checked_count:
+          type: integer
+        head_hash:
+          type: string
+          description: Row hash of the first row, or the genesis hash when empty
+        tail_hash:
+          type: string
+          description: Row hash of the last row, or the genesis hash when empty
+        failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogIntegrityFailure"
+          description: Integrity failures in chain order; the first entry is the first
+            broken row
+      required:
+        - organization_id
+        - verified
+        - checked_count
+        - head_hash
+        - tail_hash
+        - failures
+    AuditLogExport:
+      type: object
+      properties:
+        organization_id:
+          type: string
+        exported_at:
+          type: string
+          format: date-time
+        chain:
+          $ref: "#/components/schemas/AuditLogVerificationResult"
+        audit_logs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogEntry"
+          description: Organization-scoped audit rows, redacted with the shared privacy
+            redactor
+        proof:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              prev_hash:
+                type:
+                  - string
+                  - "null"
+              row_hash:
+                type:
+                  - string
+                  - "null"
+            required:
+              - id
+              - prev_hash
+              - row_hash
+      required:
+        - organization_id
+        - exported_at
+        - chain
+        - audit_logs
+        - proof
+    AuditLogVerifyRequest:
+      type: object
+      properties:
+        organization_id:
+          type: string
+          description: Organization chain to verify; omit to verify the legacy
+            null-organization chain
   parameters: {}
 paths:
   /api/health:
@@ -8542,4 +8819,416 @@ paths:
                 required:
                   - error
                   - error_description
+  /api/admin/confirm/prepare:
+    post:
+      operationId: adminPrepareConfirmationToken
+      summary: Prepare a confirmation token for a destructive admin action
+      description: Step 1 of the two-step dual-control contract. Issues a short-lived,
+        action-scoped, user-bound token. Single-control tokens expire after 5
+        minutes; dual-control tokens expire after 15 minutes and are not usable
+        until a different admin approves them via `POST
+        /api/admin/confirm/approve/{tokenId}`. Tokens are single-use.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareConfirmationRequest"
+      responses:
+        "201":
+          description: Confirmation token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrepareConfirmationResponse"
+        "400":
+          description: Missing or invalid action
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/confirm/approve/{tokenId}:
+    post:
+      operationId: adminApproveConfirmationToken
+      summary: Approve a dual-control confirmation token
+      description: Step 2 of dual-control. A second admin, different from the admin
+        who prepared the token, approves it. Self-approval, double approval,
+        expired or already-used tokens, unknown tokens, and tokens for actions
+        that do not require dual control are rejected.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Confirmation token id returned by prepare
+      responses:
+        "200":
+          description: Token approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApproveConfirmationResponse"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Token not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "409":
+          description: Self-approval, double approval, expired/used token, or action does
+            not require approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSecurityErrorResponse"
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/impersonate/{userId}:
+    post:
+      operationId: adminImpersonateUser
+      summary: Issue a short-lived impersonation token for a user
+      description: Requires admin authentication plus step-up verification. Supply the
+        step-up session id in the `X-Step-Up-Session-Id` header (or
+        `stepUpSessionId` in the JSON body). The endpoint mints an impersonation
+        access token, records the session, and writes an `impersonation.start`
+        audit log entry.
+      tags:
+        - Admin Security
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Target user to impersonate
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Step-up session id from the webauthn step-up flow (required unless
+            supplied as stepUpSessionId in the body)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stepUpSessionId:
+                  type: string
+                  description: Alternative to X-Step-Up-Session-Id header
+      responses:
+        "200":
+          description: Impersonation token issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImpersonationResponse"
+        "401":
+          description: Missing/invalid bearer token or step-up verification failed
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                      challenge:
+                        type: string
+                      stepUpRequired:
+                        type: boolean
+                        enum:
+                          - true
+                    required:
+                      - error
+                      - challenge
+                      - stepUpRequired
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Target user not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/audit-logs/organizations/{organizationId}/export:
+    get:
+      operationId: adminExportOrganizationAuditLogs
+      summary: Export an organization audit-log chain
+      description: "Returns the complete organization-scoped audit trail as a single
+        JSON document (`application/json`): redacted audit rows, a
+        chain-verification summary, and a proof array of `{ id, prev_hash,
+        row_hash }`. The export is not paginated and is not streamed."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organization identifier whose audit chain is targeted
+      responses:
+        "200":
+          description: Organization audit-log export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogExport"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Failed to export audit logs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/audit-logs/organizations/{organizationId}/verify:
+    get:
+      operationId: adminVerifyOrganizationAuditLogChain
+      summary: Verify an organization audit-log hash chain
+      description: "Recomputes row hashes and previous-hash links for the organization
+        chain. Returns 200 with `verified: true` when intact, or 409 with the
+        same result shape and a non-empty `failures` list (first entry = first
+        broken row) when tampered."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Organization identifier whose audit chain is targeted
+      responses:
+        "200":
+          description: Audit-log chain is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Audit-log chain verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "500":
+          description: Failed to verify audit log chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/audit-logs/verify:
+    post:
+      operationId: adminVerifyAuditLogChain
+      summary: Verify an audit-log hash chain
+      description: "Accepts an optional `organization_id` in the JSON body; when
+        omitted it verifies the legacy null-organization chain. Returns 200 with
+        `verified: true` or 409 with the same result shape and the list of
+        integrity failures."
+      tags:
+        - Audit Logs
+      security:
+        - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditLogVerifyRequest"
+      responses:
+        "200":
+          description: Audit-log chain is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Audit-log chain verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogVerificationResult"
+        "500":
+          description: Failed to verify audit log chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
 webhooks: {}

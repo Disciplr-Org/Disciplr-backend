@@ -3460,6 +3460,359 @@ registry.registerPath({
   },
 })
 
+// ==================== ADMIN SECURITY & AUDIT LOGS ====================
+// Routes from src/routes/admin.ts: dual-control confirmation tokens,
+// step-up-guarded impersonation, and audit-log export / chain verification.
+
+const ADMIN_CONFIRMATION_ACTIONS = [
+  'horizon.cursor.reset',
+  'embeddings.force_resync',
+  'user.hard_delete',
+  'user.soft_delete',
+] as const
+
+const ConfirmationActionSchema = z.enum(ADMIN_CONFIRMATION_ACTIONS).openapi({
+  description:
+    'Destructive action being authorized. Actions listed in DUAL_CONTROL_ACTIONS ' +
+    '(default: user.hard_delete) require a second, different admin to approve.',
+  example: 'user.hard_delete',
+})
+
+const PrepareConfirmationRequestSchema = registry.register(
+  'PrepareConfirmationRequest',
+  z.object({
+    action: ConfirmationActionSchema,
+    scope: z.string().optional().openapi({
+      description: 'Optional resource identifier (for example a target user id) stored for the audit trail',
+      example: 'user-123',
+    }),
+  }),
+)
+
+const PrepareConfirmationResponseSchema = registry.register(
+  'PrepareConfirmationResponse',
+  z.object({
+    tokenId: z.string().uuid().openapi({
+      description: 'Confirmation token id; pass it in x-confirmation-token (or confirmationToken in the body) to the guarded route',
+    }),
+    action: ConfirmationActionSchema,
+    scope: z.string().nullable(),
+    expiresAt: z.string().datetime().openapi({
+      description: 'Expiry timestamp. Tokens live 5 minutes for single-control actions and 15 minutes for dual-control actions.',
+    }),
+    dualControlRequired: z.boolean().openapi({
+      description: 'When true, a different admin must approve the token before it can be consumed.',
+    }),
+    approveUrl: z.string().optional().openapi({
+      description: 'Present only when dualControlRequired is true; route to approve the token.',
+      example: '/api/admin/confirm/approve/00000000-0000-0000-0000-000000000000',
+    }),
+  }),
+)
+
+const ApproveConfirmationResponseSchema = registry.register(
+  'ApproveConfirmationResponse',
+  z.object({
+    tokenId: z.string(),
+    action: z.string(),
+    approvedBy: z.string().openapi({ description: 'Admin user id that approved the token (different from the preparer)' }),
+    approvedAt: z.string().datetime(),
+  }),
+)
+
+const AdminSecurityErrorResponseSchema = registry.register(
+  'AdminSecurityErrorResponse',
+  z.object({
+    error: z.string().openapi({ example: 'self_approval_not_allowed' }),
+    validActions: z.array(ConfirmationActionSchema).optional().openapi({
+      description: 'Returned on prepare validation errors',
+    }),
+  }),
+)
+
+const ImpersonationResponseSchema = registry.register(
+  'ImpersonationResponse',
+  z.object({
+    accessToken: z.string().openapi({ description: 'Short-lived impersonation access token' }),
+    expiresAt: z.string().datetime(),
+    userId: z.string().openapi({ description: 'Impersonated user id' }),
+    role: z.string().openapi({ description: 'Role of the impersonated user', example: 'USER' }),
+  }),
+)
+
+const AuditLogEntrySchema = registry.register(
+  'AuditLogEntry',
+  z.object({
+    id: z.string(),
+    actor_user_id: z.string(),
+    organization_id: z.string().nullable().optional(),
+    chain_seq: z.union([z.string(), z.number()]).optional(),
+    action: z.string(),
+    target_type: z.string(),
+    target_id: z.string(),
+    metadata: z.record(z.string(), z.unknown()),
+    created_at: z.string().datetime(),
+    prev_hash: z.string().nullable().optional(),
+    row_hash: z.string().nullable().optional(),
+  }),
+)
+
+const AuditLogIntegrityFailureSchema = registry.register(
+  'AuditLogIntegrityFailure',
+  z.object({
+    id: z.string().openapi({ description: 'Audit log row id where the chain broke' }),
+    index: z.number().int().openapi({ description: 'Zero-based position of the row in chain order' }),
+    reason: z.enum(['missing_hash', 'prev_hash_mismatch', 'row_hash_mismatch', 'fork_detected']),
+    expected: z.string().optional().openapi({ description: 'Expected hash value when applicable' }),
+    actual: z.string().nullable().optional().openapi({ description: 'Observed hash value when applicable' }),
+  }),
+)
+
+const AuditLogVerificationResultSchema = registry.register(
+  'AuditLogVerificationResult',
+  z.object({
+    organization_id: z.string().nullable().openapi({
+      description: 'Organization chain that was verified, or null for the legacy null-organization chain',
+    }),
+    verified: z.boolean().openapi({ description: 'True when the whole chain is intact' }),
+    checked_count: z.number().int(),
+    head_hash: z.string().openapi({ description: 'Row hash of the first row, or the genesis hash when empty' }),
+    tail_hash: z.string().openapi({ description: 'Row hash of the last row, or the genesis hash when empty' }),
+    failures: z.array(AuditLogIntegrityFailureSchema).openapi({
+      description: 'Integrity failures in chain order; the first entry is the first broken row',
+    }),
+  }),
+)
+
+const AuditLogExportSchema = registry.register(
+  'AuditLogExport',
+  z.object({
+    organization_id: z.string(),
+    exported_at: z.string().datetime(),
+    chain: AuditLogVerificationResultSchema,
+    audit_logs: z.array(AuditLogEntrySchema).openapi({
+      description: 'Organization-scoped audit rows, redacted with the shared privacy redactor',
+    }),
+    proof: z.array(
+      z.object({
+        id: z.string(),
+        prev_hash: z.string().nullable(),
+        row_hash: z.string().nullable(),
+      }),
+    ),
+  }),
+)
+
+const AuditLogVerifyRequestSchema = registry.register(
+  'AuditLogVerifyRequest',
+  z.object({
+    organization_id: z.string().optional().openapi({
+      description: 'Organization chain to verify; omit to verify the legacy null-organization chain',
+    }),
+  }),
+)
+
+const ADMIN_SECURITY_SECURITY = [{ bearerAuth: [] }]
+const adminSecurityError = (description: string, schema: z.ZodType = AdminSecurityErrorResponseSchema) =>
+  jsonResponse(description, schema)
+
+const organizationIdParameter = {
+  name: 'organizationId',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const },
+  description: 'Organization identifier whose audit chain is targeted',
+}
+
+// POST /api/admin/confirm/prepare
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/confirm/prepare',
+  operationId: 'adminPrepareConfirmationToken',
+  summary: 'Prepare a confirmation token for a destructive admin action',
+  description:
+    'Step 1 of the two-step dual-control contract. Issues a short-lived, action-scoped, ' +
+    'user-bound token. Single-control tokens expire after 5 minutes; dual-control tokens ' +
+    'expire after 15 minutes and are not usable until a different admin approves them via ' +
+    '`POST /api/admin/confirm/approve/{tokenId}`. Tokens are single-use.',
+  tags: ['Admin Security'],
+  security: ADMIN_SECURITY_SECURITY,
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: PrepareConfirmationRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Confirmation token issued', PrepareConfirmationResponseSchema),
+    400: adminSecurityError('Missing or invalid action'),
+    401: adminSecurityError('Missing or invalid bearer token', stringError),
+    403: adminSecurityError('Admin role required', stringError),
+    500: adminSecurityError('Unexpected server error', ErrorEnvelope),
+  },
+})
+
+// POST /api/admin/confirm/approve/:tokenId
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/confirm/approve/{tokenId}',
+  operationId: 'adminApproveConfirmationToken',
+  summary: 'Approve a dual-control confirmation token',
+  description:
+    'Step 2 of dual-control. A second admin, different from the admin who prepared the ' +
+    'token, approves it. Self-approval, double approval, expired or already-used tokens, ' +
+    'unknown tokens, and tokens for actions that do not require dual control are rejected.',
+  tags: ['Admin Security'],
+  security: ADMIN_SECURITY_SECURITY,
+  parameters: [
+    {
+      name: 'tokenId',
+      in: 'path',
+      required: true,
+      schema: { type: 'string', format: 'uuid' },
+      description: 'Confirmation token id returned by prepare',
+    },
+  ],
+  responses: {
+    200: jsonResponse('Token approved', ApproveConfirmationResponseSchema),
+    401: adminSecurityError('Missing or invalid bearer token', stringError),
+    403: adminSecurityError('Admin role required', stringError),
+    404: adminSecurityError('Token not found'),
+    409: adminSecurityError(
+      'Self-approval, double approval, expired/used token, or action does not require approval',
+    ),
+    500: adminSecurityError('Unexpected server error', ErrorEnvelope),
+  },
+})
+
+// POST /api/admin/impersonate/:userId
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/impersonate/{userId}',
+  operationId: 'adminImpersonateUser',
+  summary: 'Issue a short-lived impersonation token for a user',
+  description:
+    'Requires admin authentication plus step-up verification. Supply the step-up session ' +
+    'id in the `X-Step-Up-Session-Id` header (or `stepUpSessionId` in the JSON body). ' +
+    'The endpoint mints an impersonation access token, records the session, and writes an ' +
+    '`impersonation.start` audit log entry.',
+  tags: ['Admin Security'],
+  security: ADMIN_SECURITY_SECURITY,
+  parameters: [
+    {
+      name: 'userId',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Target user to impersonate',
+    },
+    {
+      name: 'X-Step-Up-Session-Id',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' },
+      description: 'Step-up session id from the webauthn step-up flow (required unless supplied as stepUpSessionId in the body)',
+    },
+  ],
+  request: {
+    required: false,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({
+            stepUpSessionId: z.string().optional().openapi({
+              description: 'Alternative to X-Step-Up-Session-Id header',
+            }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Impersonation token issued', ImpersonationResponseSchema),
+    401: jsonResponse(
+      'Missing/invalid bearer token or step-up verification failed',
+      z.union([stepUpError, stringError]),
+    ),
+    403: adminSecurityError('Admin role required', stringError),
+    404: adminSecurityError('Target user not found', stringError),
+    500: adminSecurityError('Unexpected server error', ErrorEnvelope),
+  },
+})
+
+// GET /api/admin/audit-logs/organizations/:organizationId/export
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/audit-logs/organizations/{organizationId}/export',
+  operationId: 'adminExportOrganizationAuditLogs',
+  summary: 'Export an organization audit-log chain',
+  description:
+    'Returns the complete organization-scoped audit trail as a single JSON document ' +
+    '(`application/json`): redacted audit rows, a chain-verification summary, and a proof ' +
+    'array of `{ id, prev_hash, row_hash }`. The export is not paginated and is not streamed.',
+  tags: ['Audit Logs'],
+  security: ADMIN_SECURITY_SECURITY,
+  parameters: [organizationIdParameter],
+  responses: {
+    200: {
+      description: 'Organization audit-log export',
+      content: { 'application/json': { schema: AuditLogExportSchema } },
+    },
+    401: adminSecurityError('Missing or invalid bearer token', stringError),
+    403: adminSecurityError('Admin role required', stringError),
+    500: adminSecurityError('Failed to export audit logs', stringError),
+  },
+})
+
+// GET /api/admin/audit-logs/organizations/:organizationId/verify
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/audit-logs/organizations/{organizationId}/verify',
+  operationId: 'adminVerifyOrganizationAuditLogChain',
+  summary: 'Verify an organization audit-log hash chain',
+  description:
+    'Recomputes row hashes and previous-hash links for the organization chain. Returns 200 ' +
+    'with `verified: true` when intact, or 409 with the same result shape and a non-empty ' +
+    '`failures` list (first entry = first broken row) when tampered.',
+  tags: ['Audit Logs'],
+  security: ADMIN_SECURITY_SECURITY,
+  parameters: [organizationIdParameter],
+  responses: {
+    200: jsonResponse('Audit-log chain is valid', AuditLogVerificationResultSchema),
+    401: adminSecurityError('Missing or invalid bearer token', stringError),
+    403: adminSecurityError('Admin role required', stringError),
+    409: jsonResponse('Audit-log chain verification failed', AuditLogVerificationResultSchema),
+    500: adminSecurityError('Failed to verify audit log chain', stringError),
+  },
+})
+
+// POST /api/admin/audit-logs/verify
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/audit-logs/verify',
+  operationId: 'adminVerifyAuditLogChain',
+  summary: 'Verify an audit-log hash chain',
+  description:
+    'Accepts an optional `organization_id` in the JSON body; when omitted it verifies the ' +
+    'legacy null-organization chain. Returns 200 with `verified: true` or 409 with the same ' +
+    'result shape and the list of integrity failures.',
+  tags: ['Audit Logs'],
+  security: ADMIN_SECURITY_SECURITY,
+  request: {
+    required: false,
+    body: {
+      content: { 'application/json': { schema: AuditLogVerifyRequestSchema } },
+    },
+  },
+  responses: {
+    200: jsonResponse('Audit-log chain is valid', AuditLogVerificationResultSchema),
+    401: adminSecurityError('Missing or invalid bearer token', stringError),
+    403: adminSecurityError('Admin role required', stringError),
+    409: jsonResponse('Audit-log chain verification failed', AuditLogVerificationResultSchema),
+    500: adminSecurityError('Failed to verify audit log chain', stringError),
+  },
+})
+
 export function generateOpenApiSpec() {
   const generator = new OpenApiGeneratorV31(registry.definitions)
 
