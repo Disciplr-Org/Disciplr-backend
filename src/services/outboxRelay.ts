@@ -3,6 +3,71 @@ import { dispatchWebhookEvent } from './webhooks.js'
 import { ETLBatchRepository } from '../repositories/etlBatchRepository.js'
 import { isPaused } from './pauseStore.js'
 
+import { randomUUID } from 'node:crypto'
+import type { Knex } from 'knex'
+import type { PoolClient } from 'pg'
+import { z } from 'zod'
+
+export const VAULT_OUTBOX_EVENT_TYPES = [
+  'vault.created',
+  'vault.cancelled',
+  'vault.completed',
+  'vault.disputed',
+  'vault.dispute_resolved',
+  'milestone.approved',
+] as const
+
+const VaultOutboxPayloadSchema = z.object({
+  eventId: z.string().uuid(),
+  eventType: z.enum(VAULT_OUTBOX_EVENT_TYPES),
+  organizationId: z.string().uuid(),
+  occurredAt: z.string().datetime(),
+  data: z.object({ vaultId: z.string().uuid() }).passthrough(),
+})
+
+export type VaultOutboxEvent = {
+  eventId?: string
+  eventType: (typeof VAULT_OUTBOX_EVENT_TYPES)[number]
+  organizationId: string | null | undefined
+  occurredAt?: string
+  data: { vaultId: string; [key: string]: unknown }
+}
+
+/**
+ * Append a validated lifecycle event using the caller's transaction client.
+ * Vaults without an organization are intentionally omitted: webhook dispatch
+ * is organization-scoped and cannot deliver an event without that identity.
+ */
+export async function appendVaultOutboxEvent(
+  trx: Knex.Transaction | PoolClient,
+  event: VaultOutboxEvent,
+): Promise<string | null> {
+  if (!event.organizationId) return null
+
+  const payload = VaultOutboxPayloadSchema.parse({
+    eventId: event.eventId ?? randomUUID(),
+    eventType: event.eventType,
+    organizationId: event.organizationId,
+    occurredAt: event.occurredAt ?? new Date().toISOString(),
+    data: event.data,
+  })
+
+  if ('query' in trx && typeof trx.query === 'function') {
+    await trx.query(
+      'INSERT INTO vault_outbox (event_id, event_type, payload) VALUES ($1, $2, $3::jsonb)',
+      [payload.eventId, payload.eventType, JSON.stringify(payload)],
+    )
+  } else {
+    await trx('vault_outbox').insert({
+      event_id: payload.eventId,
+      event_type: payload.eventType,
+      payload,
+    })
+  }
+
+  return payload.eventId
+}
+
 export const MAX_ATTEMPTS = 5
 
 /**
