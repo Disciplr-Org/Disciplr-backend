@@ -18,6 +18,16 @@ export const refreshSchema = z.object({
     refreshToken: z.string(),
 })
 
+export const changePasswordSchema = z
+    .object({
+        currentPassword: z.string().min(1, 'Current password is required'),
+        newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+    })
+    .refine((data) => data.newPassword !== data.currentPassword, {
+        message: 'New password must be different from current password',
+        path: ['newPassword'],
+    })
+
 export const logoutSchema = z.object({
     refreshToken: z.string().min(1, 'refreshToken must be a non-empty string.').max(4096, 'refreshToken is too long.').optional(),
 })
@@ -29,10 +39,18 @@ export const webauthnAssertSchema = z.object({
         .min(16, 'credentialId is too short.')
         .max(1024, 'credentialId is too long.')
         .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.'),
-    publicKey: z
+    clientDataJSON: z
         .string()
-        .min(1, 'publicKey is required.')
-        .max(8192, 'publicKey is too long.'),
+        .min(1, 'clientDataJSON is required.')
+        .max(8192, 'clientDataJSON is too long.'),
+    authenticatorData: z
+        .string()
+        .min(1, 'authenticatorData is required.')
+        .max(8192, 'authenticatorData is too long.'),
+    signature: z
+        .string()
+        .min(1, 'signature is required.')
+        .max(8192, 'signature is too long.'),
 })
 
 export const userRoleUpdateSchema = z.object({
@@ -42,6 +60,7 @@ export const userRoleUpdateSchema = z.object({
 export type RegisterInput = z.infer<typeof registerSchema>
 export type LoginInput = z.infer<typeof loginSchema>
 export type RefreshInput = z.infer<typeof refreshSchema>
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>
 
 export const utcTimestampSchema = z
   .string({ error: 'required' })
