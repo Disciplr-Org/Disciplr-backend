@@ -1,5 +1,6 @@
 import { allMilestonesVerified } from './milestones.js'
 import { type Knex } from 'knex';
+import { appendVaultOutboxEvent } from './outboxRelay.js';
 import { UserRole } from '../types/user.js';
 import { getEnv } from '../config/index.js'
 import { toUTCDate } from '../utils/timestamps.js'
@@ -190,6 +191,14 @@ export const transitionVaultStatus = async (
   await trx('vaults')
     .where({ id: vaultId })
     .update({ status: targetStatus, updated_at: new Date() })
+
+  if (targetStatus === 'completed') {
+    await appendVaultOutboxEvent(trx, {
+      eventType: 'vault.completed',
+      organizationId: vault.organization_id,
+      data: { vaultId },
+    })
+  }
 
   return { success: true }
 };
