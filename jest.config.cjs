@@ -35,7 +35,6 @@ module.exports = {
   testPathIgnorePatterns: [
     "/node_modules/",
     // bun:test / mock.module()
-    "<rootDir>/api/__tests__/evidence.test.mjs",
     "<rootDir>/src/tests/privacy-logger.allowlist.test.ts",
     "<rootDir>/tests/multiVerifier.test.ts",
     // node:test
@@ -43,6 +42,7 @@ module.exports = {
     "<rootDir>/src/tests/apiKeyScopes.test.ts",
     // node:test API integration suites, run via `npm run test:api`
     "<rootDir>/api/__tests__/contract.test.mjs",
+    "<rootDir>/api/__tests__/evidence.test.mjs",
     "<rootDir>/api/__tests__/onchain.flow.test.mjs",
     "<rootDir>/api/__tests__/expiry.test.mjs",
     "<rootDir>/api/__tests__/fail.test.mjs",
