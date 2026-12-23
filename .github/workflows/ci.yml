@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -45,6 +45,10 @@ jobs:
       - run: npm run build
       - run: npm run openapi:check
       - run: npm run openapi:validate-deployed
+      - name: Run migrations against pgvector Postgres
+        run: npx knex migrate:latest --knexfile knexfile.cjs
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/disciplr_test
       - run: npm test
         env:
           NODE_ENV: test

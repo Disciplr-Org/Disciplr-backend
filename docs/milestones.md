@@ -273,12 +273,12 @@ sudo apt-get install postgresql-16-pgvector
 
 ### Tests
 
-Tests live in `src/tests/milestoneEmbeddings.test.ts`. They are automatically **skipped** when `DATABASE_URL` is not set or the `vector` extension is not available in the target database, so they never block CI builds that run without a full PostgreSQL service.
+Tests live in `src/tests/milestoneEmbeddings.test.ts`. They are automatically **skipped** when no test database is configured (`TEST_DATABASE_URL`) or the `vector` extension is not available in the target database, so they never block CI builds that run without a full PostgreSQL service. CI runs them in the `test` job against `pgvector/pgvector:pg16`.
 
 To run the full suite against a local database:
 
 ```bash
-DATABASE_URL=postgres://user:pw@localhost:5432/disciplr_test npm test -- milestoneEmbeddings
+TEST_DATABASE_URL=postgres://user:pw@localhost:5432/disciplr_test npm test -- milestoneEmbeddings
 ```
 
 ## Embedding reindex backfill job

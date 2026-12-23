@@ -91,7 +91,7 @@ export class MilestoneRepository {
     const vectorLiteral = `[${embedding.join(",")}]`;
     await this.db.raw(
       `INSERT INTO milestone_embeddings (milestone_id, embedding, model_version, updated_at)
-       VALUES (:milestoneId, :vector::vector, :modelVersion, NOW())
+       VALUES (:milestoneId, CAST(:vector AS vector), :modelVersion, NOW())
        ON CONFLICT (milestone_id)
        DO UPDATE SET embedding = EXCLUDED.embedding, model_version = EXCLUDED.model_version, updated_at = NOW()`,
       { milestoneId, vector: vectorLiteral, modelVersion },
@@ -132,10 +132,10 @@ export class MilestoneRepository {
       rows: { milestone_id: string; distance: string }[];
     }>(
       `SELECT milestone_id,
-              (embedding <=> :queryVec::vector) AS distance
+              (embedding <=> CAST(:queryVec AS vector)) AS distance
        FROM   milestone_embeddings
        WHERE  milestone_id <> :milestoneId
-       ORDER  BY embedding <=> :queryVec::vector
+       ORDER  BY distance ASC
        LIMIT  :k`,
       { queryVec: row.embedding_text, milestoneId, k: cappedK },
     );
