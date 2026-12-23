@@ -1349,7 +1349,7 @@ ls -la .env
 npm run validate:env
 
 # Verify every variable in src/config/env.ts is documented in .env.example
-npm run check:env-example
+npm run check:env
 
 # Run script unit tests (including the .env.example check)
 npm run test:scripts
