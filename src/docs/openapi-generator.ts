@@ -2564,6 +2564,593 @@ registry.registerPath({
   },
 })
 
+// ==================== WEBHOOK SUBSCRIPTION ROUTES ====================
+// Routes from src/routes/webhooks.ts, mounted at /api/webhooks.
+// Security: org-access (owner | admin | member) via bearerAuth + orgId query param.
+
+export const WebhookSubscriptionSchema = registry.register(
+  'WebhookSubscription',
+  z.object({
+    id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174000' }),
+    url: z.string().url().openapi({ example: 'https://example.com/webhook' }),
+    events: z.array(z.string()).openapi({ example: ['vault.created', 'vault.completed'] }),
+    active: z.boolean(),
+    orgId: z.string().optional().openapi({ example: 'org_123' }),
+    createdAt: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),
+  }),
+)
+
+export const CreateWebhookRequestSchema = registry.register(
+  'CreateWebhookRequest',
+  z.object({
+    url: z.string().url().openapi({ example: 'https://example.com/webhook' }),
+    events: z.array(z.string()).openapi({ example: ['vault.created'] }),
+    active: z.boolean().optional(),
+  }),
+)
+
+export const CreateWebhookResponseSchema = registry.register(
+  'CreateWebhookResponse',
+  z.object({
+    secret: z.string().openapi({
+      description: 'HMAC-SHA256 signing secret. Returned once at creation; store it securely — it cannot be retrieved later.',
+      example: 'sec_1234567890abcdef',
+    }),
+    subscription: WebhookSubscriptionSchema,
+  }),
+)
+
+export const WebhookDeadLetterSchema = registry.register(
+  'WebhookDeadLetter',
+  z.object({
+    id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174000' }),
+    subscriber_id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174001' }),
+    event_id: z.string().openapi({ example: 'evt_123' }),
+    event_type: z.string().openapi({ example: 'vault.failed' }),
+    payload: z.record(z.unknown()).nullable().openapi({ example: { vaultId: 'vault_1' } }),
+    last_error: z.string().nullable().openapi({ example: 'Connection timeout' }),
+    attempts: z.number().int().openapi({ example: 3 }),
+    failed_at: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),
+    replayed_at: z.string().datetime().nullable().openapi({ example: null }),
+  }),
+)
+
+export const FieldPolicySchema = registry.register(
+  'FieldPolicy',
+  z.object({
+    mode: z.enum(['default', 'allowlist', 'denylist']).openapi({ example: 'allowlist' }),
+    fields: z.array(z.string()).openapi({ example: ['vaultId', 'amount'] }),
+    stripPii: z.boolean().openapi({ example: true }),
+  }),
+)
+
+export const AdminWebhookSubscriberSchema = registry.register(
+  'AdminWebhookSubscriber',
+  z.object({
+    id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174000' }),
+    organization_id: z.string().openapi({ example: 'org_123' }),
+    url: z.string().url().openapi({ example: 'https://example.com/webhook' }),
+    events: z.array(z.string()).openapi({ example: ['vault.created'] }),
+    active: z.boolean(),
+    created_at: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),
+    rotated_at: z.string().datetime().nullable().openapi({ example: null }),
+  }),
+)
+
+export const EgressAllowlistEntrySchema = registry.register(
+  'EgressAllowlistEntry',
+  z.object({
+    id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174000' }),
+    organizationId: z.string().openapi({ example: 'org_123' }),
+    host: z.string().openapi({ example: 'api.partner.com' }),
+    createdAt: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),
+  }),
+)
+
+export const SubscriberDeliveryStatsSchema = registry.register(
+  'SubscriberDeliveryStats',
+  z.object({
+    subscriber_id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174000' }),
+    window: z.string().openapi({ example: '24h' }),
+    window_start: z.string().datetime().openapi({ example: '2026-06-01T10:00:00Z' }),
+    window_end: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),
+    attempt_count: z.number().int().openapi({ example: 50 }),
+    success_count: z.number().int().openapi({ example: 48 }),
+    failure_count: z.number().int().openapi({ example: 2 }),
+    success_rate: z.number().openapi({ example: 0.96 }),
+    p50_latency_ms: z.number().nullable().openapi({ example: 30 }),
+    p95_latency_ms: z.number().nullable().openapi({ example: 110 }),
+    last_failure_reason: z.string().nullable().openapi({ example: '503 Service Unavailable' }),
+    breaker_state: z.string().nullable().openapi({ example: 'CLOSED' }),
+  }),
+)
+
+const webhookSecurity = [{ bearerAuth: [] }]
+const webhookIdParam = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, format: 'uuid' },
+  description: 'Webhook subscription UUID',
+}
+const orgIdQueryParam = {
+  name: 'orgId',
+  in: 'query' as const,
+  required: true,
+  schema: { type: 'string' as const },
+  description: 'Organization identifier',
+}
+const webhookError = jsonResponse('Request failed', ErrorEnvelope)
+
+// POST /api/webhooks
+registry.registerPath({
+  method: 'post',
+  path: '/api/webhooks',
+  operationId: 'createWebhookSubscription',
+  summary: 'Create a webhook subscription',
+  description: 'Registers a new webhook endpoint for the organization. The returned `secret` is a write-once signing secret — store it securely, it will not be shown again.',
+  tags: ['Webhooks'],
+  security: webhookSecurity,
+  parameters: [orgIdQueryParam],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: CreateWebhookRequestSchema } },
+    },
+  },
+  responses: {
+    201: jsonResponse('Webhook subscription created', CreateWebhookResponseSchema),
+    400: webhookError,
+    401: webhookError,
+    403: webhookError,
+    422: webhookError,
+  },
+})
+
+// GET /api/webhooks
+registry.registerPath({
+  method: 'get',
+  path: '/api/webhooks',
+  operationId: 'listWebhookSubscriptions',
+  summary: 'List webhook subscriptions for an organization',
+  tags: ['Webhooks'],
+  security: webhookSecurity,
+  parameters: [orgIdQueryParam],
+  responses: {
+    200: jsonResponse('Webhook subscriptions', z.object({ subscriptions: z.array(WebhookSubscriptionSchema) })),
+    400: webhookError,
+    401: webhookError,
+    403: webhookError,
+  },
+})
+
+// GET /api/webhooks/:id
+registry.registerPath({
+  method: 'get',
+  path: '/api/webhooks/{id}',
+  operationId: 'getWebhookSubscription',
+  summary: 'Get a webhook subscription',
+  tags: ['Webhooks'],
+  security: webhookSecurity,
+  parameters: [webhookIdParam, orgIdQueryParam],
+  responses: {
+    200: jsonResponse('Webhook subscription', z.object({ subscription: WebhookSubscriptionSchema })),
+    400: webhookError,
+    401: webhookError,
+    403: webhookError,
+    404: webhookError,
+  },
+})
+
+// POST /api/webhooks/:id/rotate-secret
+registry.registerPath({
+  method: 'post',
+  path: '/api/webhooks/{id}/rotate-secret',
+  operationId: 'rotateWebhookSecret',
+  summary: 'Rotate the signing secret for a webhook subscription',
+  description: 'Generates a new HMAC-SHA256 signing secret. The old secret remains valid during a grace window to allow in-flight deliveries to verify. The returned `secret` is write-once — store it securely.',
+  tags: ['Webhooks'],
+  security: webhookSecurity,
+  parameters: [webhookIdParam, orgIdQueryParam],
+  responses: {
+    200: jsonResponse('Signing secret rotated', z.object({
+      secret: z.string().openapi({ description: 'New signing secret. Write-once/sensitive — store securely.' }),
+      subscription: WebhookSubscriptionSchema,
+    })),
+    400: webhookError,
+    401: webhookError,
+    403: webhookError,
+    404: webhookError,
+  },
+})
+
+// DELETE /api/webhooks/:id
+registry.registerPath({
+  method: 'delete',
+  path: '/api/webhooks/{id}',
+  operationId: 'deleteWebhookSubscription',
+  summary: 'Delete a webhook subscription',
+  description: 'Removes the subscription. Only subscriptions belonging to the caller\'s organization can be deleted.',
+  tags: ['Webhooks'],
+  security: webhookSecurity,
+  parameters: [webhookIdParam, orgIdQueryParam],
+  responses: {
+    200: jsonResponse('Subscription deleted', z.object({ deleted: z.boolean() })),
+    400: webhookError,
+    401: webhookError,
+    403: webhookError,
+    404: webhookError,
+  },
+})
+
+// ==================== ADMIN WEBHOOK ROUTES ====================
+// Routes from src/routes/adminWebhooks.ts, mounted at /api/admin/webhooks.
+// Security: bearerAuth + admin RBAC.
+
+const adminWebhookSecurity = [{ bearerAuth: [] }]
+const adminWebhookIdParam = {
+  name: 'id',
+  in: 'path' as const,
+  required: true,
+  schema: { type: 'string' as const, format: 'uuid' },
+  description: 'Subscriber or dead-letter UUID',
+}
+const adminWebhookError = jsonResponse('Request failed', ErrorEnvelope)
+
+// GET /api/admin/webhooks/dead-letters
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/webhooks/dead-letters',
+  operationId: 'adminListWebhookDeadLetters',
+  summary: 'List webhook dead-letter entries',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [
+    { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
+    { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+    { name: 'subscriber_id', in: 'query', schema: { type: 'string' } },
+  ],
+  responses: {
+    200: jsonResponse('Dead-letter list', z.object({
+      webhook_dead_letters: z.array(WebhookDeadLetterSchema),
+      count: z.number().int(),
+      total: z.number().int(),
+      limit: z.number().int(),
+      offset: z.number().int(),
+      has_more: z.boolean(),
+    })),
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/dead-letters/:id/replay
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/dead-letters/{id}/replay',
+  operationId: 'adminReplayWebhookDeadLetter',
+  summary: 'Replay a single dead-letter entry',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [adminWebhookIdParam],
+  responses: {
+    202: jsonResponse('Dead letter replayed', z.object({ replayed: z.boolean() })),
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/subscribers
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/subscribers',
+  operationId: 'adminUpsertWebhookSubscriber',
+  summary: 'Upsert a webhook subscriber (admin)',
+  description: 'Idempotent upsert keyed on (organization_id, url). Delivery history is preserved across re-registrations. Secret is never returned.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            organization_id: z.string(),
+            url: z.string().url(),
+            secret: z.string().openapi({ description: 'Signing secret. Write-once/sensitive — not returned in responses.' }),
+            events: z.array(z.string()).optional(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Subscriber upserted', AdminWebhookSubscriberSchema),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    422: adminWebhookError,
+  },
+})
+
+// GET /api/admin/webhooks/subscribers
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/webhooks/subscribers',
+  operationId: 'adminListWebhookSubscribers',
+  summary: 'List webhook subscribers for an organization (admin)',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [
+    { name: 'organization_id', in: 'query', required: true, schema: { type: 'string' } },
+  ],
+  responses: {
+    200: jsonResponse('Subscriber list', z.object({ subscribers: z.array(AdminWebhookSubscriberSchema) })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/subscribers/:id/rotate-secret
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/subscribers/{id}/rotate-secret',
+  operationId: 'adminRotateWebhookSubscriberSecret',
+  summary: 'Rotate the signing secret for a subscriber (admin)',
+  description: 'The previous secret is preserved during a grace window so in-flight deliveries continue to verify. Secret material is never returned.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [adminWebhookIdParam],
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            organization_id: z.string(),
+            new_secret: z.string().openapi({ description: 'New signing secret. Write-once/sensitive — not returned in responses.' }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Secret rotated', z.object({
+      id: z.string().uuid(),
+      rotated_at: z.string().datetime().nullable(),
+    })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
+// GET /api/admin/webhooks/pause/status
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/webhooks/pause/status',
+  operationId: 'adminGetWebhookPauseStatus',
+  summary: 'Get webhook delivery pause state',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  responses: {
+    200: jsonResponse('Pause state', z.object({ paused: z.boolean() })),
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/pause
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/pause',
+  operationId: 'adminPauseWebhookDelivery',
+  summary: 'Pause all webhook delivery',
+  description: 'Halts outbound webhook delivery. Events continue to accumulate in the outbox. Idempotent.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  responses: {
+    200: jsonResponse('Delivery paused', z.object({ paused: z.boolean() })),
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/resume
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/resume',
+  operationId: 'adminResumeWebhookDelivery',
+  summary: 'Resume webhook delivery',
+  description: 'Re-enables outbound webhook delivery and drains the outbox backlog. Idempotent.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  responses: {
+    200: jsonResponse('Delivery resumed', z.object({ paused: z.boolean() })),
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/:id/replay
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/{id}/replay',
+  operationId: 'adminReplayWebhookWindow',
+  summary: 'Replay dead-letter entries for a subscriber within a time window',
+  description: 'Rate-bounded: max 500 events per request by default. Idempotent via `replay_marker`.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [adminWebhookIdParam],
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            start_time: z.string().datetime().openapi({ description: 'ISO 8601 window start (inclusive)' }),
+            end_time: z.string().datetime().openapi({ description: 'ISO 8601 window end (exclusive)' }),
+            replay_marker: z.string().optional().openapi({ description: 'Idempotency key — re-using returns cached result' }),
+            max_events: z.number().int().positive().optional().openapi({ description: 'Cap on events replayed (default 500)' }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Replay complete', z.object({
+      replayed: z.boolean(),
+      count: z.number().int(),
+      success_count: z.number().int(),
+      failure_count: z.number().int(),
+      replay_marker: z.string().optional(),
+    })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
+// GET /api/admin/webhooks/egress-allowlist
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/webhooks/egress-allowlist',
+  operationId: 'adminListEgressAllowlist',
+  summary: 'List egress allowlist entries for an organization',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [
+    { name: 'organization_id', in: 'query', required: true, schema: { type: 'string' } },
+  ],
+  responses: {
+    200: jsonResponse('Egress allowlist', z.object({ egress_allowlist: z.array(EgressAllowlistEntrySchema) })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// POST /api/admin/webhooks/egress-allowlist
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/webhooks/egress-allowlist',
+  operationId: 'adminAddEgressAllowlistEntry',
+  summary: 'Add a host to an org\'s egress allowlist',
+  description: 'Idempotent. Webhooks targeting URLs whose host is not on the allowlist are rejected at creation time.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            organization_id: z.string(),
+            host: z.string().openapi({ example: 'api.partner.com' }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    201: jsonResponse('Entry added', EgressAllowlistEntrySchema),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+  },
+})
+
+// DELETE /api/admin/webhooks/egress-allowlist
+registry.registerPath({
+  method: 'delete',
+  path: '/api/admin/webhooks/egress-allowlist',
+  operationId: 'adminRemoveEgressAllowlistEntry',
+  summary: 'Remove a host from an org\'s egress allowlist',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            organization_id: z.string(),
+            host: z.string().openapi({ example: 'api.partner.com' }),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Entry removed', z.object({ removed: z.boolean() })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
+// GET /api/admin/webhooks/:id/stats
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/webhooks/{id}/stats',
+  operationId: 'adminGetWebhookSubscriberStats',
+  summary: 'Get delivery analytics for a webhook subscriber',
+  description: 'Aggregated delivery stats over a configurable time window (max 72 h).',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [
+    adminWebhookIdParam,
+    { name: 'window', in: 'query', schema: { type: 'string', default: '24h' }, description: 'Time window, e.g. "1h", "24h", "72h", "3d"' },
+  ],
+  responses: {
+    200: jsonResponse('Subscriber delivery stats', SubscriberDeliveryStatsSchema),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
+// PATCH /api/admin/webhooks/subscribers/:id/field-policy
+registry.registerPath({
+  method: 'patch',
+  path: '/api/admin/webhooks/subscribers/{id}/field-policy',
+  operationId: 'adminUpdateWebhookSubscriberFieldPolicy',
+  summary: 'Update the field masking policy for a subscriber',
+  description: 'Controls which payload fields are included in webhook deliveries and whether PII is stripped.',
+  tags: ['Admin Webhooks'],
+  security: adminWebhookSecurity,
+  parameters: [adminWebhookIdParam],
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: z.object({
+            organization_id: z.string(),
+            field_policy: FieldPolicySchema,
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Field policy updated', z.object({
+      id: z.string().uuid(),
+      field_policy: FieldPolicySchema,
+    })),
+    400: adminWebhookError,
+    401: adminWebhookError,
+    403: adminWebhookError,
+    404: adminWebhookError,
+  },
+})
+
 export function generateOpenApiSpec() {
   const generator = new OpenApiGeneratorV31(registry.definitions)
 

@@ -1060,6 +1060,271 @@ components:
         - scopes
         - createdAt
         - revokedAt
+    WebhookSubscription:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+            - vault.completed
+        active:
+          type: boolean
+        orgId:
+          type: string
+          example: org_123
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+      required:
+        - id
+        - url
+        - events
+        - active
+        - createdAt
+    CreateWebhookRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+        active:
+          type: boolean
+      required:
+        - url
+        - events
+    CreateWebhookResponse:
+      type: object
+      properties:
+        secret:
+          type: string
+          description: HMAC-SHA256 signing secret. Returned once at creation; store it
+            securely — it cannot be retrieved later.
+          example: sec_1234567890abcdef
+        subscription:
+          $ref: "#/components/schemas/WebhookSubscription"
+      required:
+        - secret
+        - subscription
+    WebhookDeadLetter:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        subscriber_id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174001
+        event_id:
+          type: string
+          example: evt_123
+        event_type:
+          type: string
+          example: vault.failed
+        payload:
+          type:
+            - object
+            - "null"
+          additionalProperties: {}
+          example:
+            vaultId: vault_1
+        last_error:
+          type:
+            - string
+            - "null"
+          example: Connection timeout
+        attempts:
+          type: integer
+          example: 3
+        failed_at:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        replayed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: null
+      required:
+        - id
+        - subscriber_id
+        - event_id
+        - event_type
+        - payload
+        - last_error
+        - attempts
+        - failed_at
+        - replayed_at
+    FieldPolicy:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - default
+            - allowlist
+            - denylist
+          example: allowlist
+        fields:
+          type: array
+          items:
+            type: string
+          example:
+            - vaultId
+            - amount
+        stripPii:
+          type: boolean
+          example: true
+      required:
+        - mode
+        - fields
+        - stripPii
+    AdminWebhookSubscriber:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        organization_id:
+          type: string
+          example: org_123
+        url:
+          type: string
+          format: uri
+          example: https://example.com/webhook
+        events:
+          type: array
+          items:
+            type: string
+          example:
+            - vault.created
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        rotated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: null
+      required:
+        - id
+        - organization_id
+        - url
+        - events
+        - active
+        - created_at
+        - rotated_at
+    EgressAllowlistEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        organizationId:
+          type: string
+          example: org_123
+        host:
+          type: string
+          example: api.partner.com
+        createdAt:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+      required:
+        - id
+        - organizationId
+        - host
+        - createdAt
+    SubscriberDeliveryStats:
+      type: object
+      properties:
+        subscriber_id:
+          type: string
+          format: uuid
+          example: 123e4567-e89b-12d3-a456-426614174000
+        window:
+          type: string
+          example: 24h
+        window_start:
+          type: string
+          format: date-time
+          example: 2026-06-01T10:00:00Z
+        window_end:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00Z
+        attempt_count:
+          type: integer
+          example: 50
+        success_count:
+          type: integer
+          example: 48
+        failure_count:
+          type: integer
+          example: 2
+        success_rate:
+          type: number
+          example: 0.96
+        p50_latency_ms:
+          type:
+            - number
+            - "null"
+          example: 30
+        p95_latency_ms:
+          type:
+            - number
+            - "null"
+          example: 110
+        last_failure_reason:
+          type:
+            - string
+            - "null"
+          example: 503 Service Unavailable
+        breaker_state:
+          type:
+            - string
+            - "null"
+          example: CLOSED
+      required:
+        - subscriber_id
+        - window
+        - window_start
+        - window_end
+        - attempt_count
+        - success_count
+        - failure_count
+        - success_rate
+        - p50_latency_ms
+        - p95_latency_ms
+        - last_failure_reason
+        - breaker_state
   parameters: {}
 paths:
   /api/health:
@@ -5954,4 +6219,1055 @@ paths:
                 required:
                   - error
                   - error_description
+  /api/webhooks:
+    post:
+      operationId: createWebhookSubscription
+      summary: Create a webhook subscription
+      description: Registers a new webhook endpoint for the organization. The returned
+        `secret` is a write-once signing secret — store it securely, it will not
+        be shown again.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWebhookRequest"
+      responses:
+        "201":
+          description: Webhook subscription created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateWebhookResponse"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: listWebhookSubscriptions
+      summary: List webhook subscriptions for an organization
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Webhook subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscriptions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - subscriptions
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/webhooks/{id}:
+    get:
+      operationId: getWebhookSubscription
+      summary: Get a webhook subscription
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Webhook subscription
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - subscription
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: deleteWebhookSubscription
+      summary: Delete a webhook subscription
+      description: Removes the subscription. Only subscriptions belonging to the
+        caller's organization can be deleted.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Subscription deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                required:
+                  - deleted
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/webhooks/{id}/rotate-secret:
+    post:
+      operationId: rotateWebhookSecret
+      summary: Rotate the signing secret for a webhook subscription
+      description: Generates a new HMAC-SHA256 signing secret. The old secret remains
+        valid during a grace window to allow in-flight deliveries to verify. The
+        returned `secret` is write-once — store it securely.
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Webhook subscription UUID
+        - name: orgId
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Organization identifier
+      responses:
+        "200":
+          description: Signing secret rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret:
+                    type: string
+                    description: New signing secret. Write-once/sensitive — store securely.
+                  subscription:
+                    $ref: "#/components/schemas/WebhookSubscription"
+                required:
+                  - secret
+                  - subscription
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/dead-letters:
+    get:
+      operationId: adminListWebhookDeadLetters
+      summary: List webhook dead-letter entries
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: subscriber_id
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Dead-letter list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhook_dead_letters:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WebhookDeadLetter"
+                  count:
+                    type: integer
+                  total:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+                  has_more:
+                    type: boolean
+                required:
+                  - webhook_dead_letters
+                  - count
+                  - total
+                  - limit
+                  - offset
+                  - has_more
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/dead-letters/{id}/replay:
+    post:
+      operationId: adminReplayWebhookDeadLetter
+      summary: Replay a single dead-letter entry
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      responses:
+        "202":
+          description: Dead letter replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                required:
+                  - replayed
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers:
+    post:
+      operationId: adminUpsertWebhookSubscriber
+      summary: Upsert a webhook subscriber (admin)
+      description: Idempotent upsert keyed on (organization_id, url). Delivery history
+        is preserved across re-registrations. Secret is never returned.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                url:
+                  type: string
+                  format: uri
+                secret:
+                  type: string
+                  description: Signing secret. Write-once/sensitive — not returned in responses.
+                events:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - organization_id
+                - url
+                - secret
+      responses:
+        "200":
+          description: Subscriber upserted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWebhookSubscriber"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      operationId: adminListWebhookSubscribers
+      summary: List webhook subscribers for an organization (admin)
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Subscriber list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscribers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminWebhookSubscriber"
+                required:
+                  - subscribers
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers/{id}/rotate-secret:
+    post:
+      operationId: adminRotateWebhookSubscriberSecret
+      summary: Rotate the signing secret for a subscriber (admin)
+      description: The previous secret is preserved during a grace window so in-flight
+        deliveries continue to verify. Secret material is never returned.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                new_secret:
+                  type: string
+                  description: New signing secret. Write-once/sensitive — not returned in
+                    responses.
+              required:
+                - organization_id
+                - new_secret
+      responses:
+        "200":
+          description: Secret rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  rotated_at:
+                    type:
+                      - string
+                      - "null"
+                    format: date-time
+                required:
+                  - id
+                  - rotated_at
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/pause/status:
+    get:
+      operationId: adminGetWebhookPauseStatus
+      summary: Get webhook delivery pause state
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Pause state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/pause:
+    post:
+      operationId: adminPauseWebhookDelivery
+      summary: Pause all webhook delivery
+      description: Halts outbound webhook delivery. Events continue to accumulate in
+        the outbox. Idempotent.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Delivery paused
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/resume:
+    post:
+      operationId: adminResumeWebhookDelivery
+      summary: Resume webhook delivery
+      description: Re-enables outbound webhook delivery and drains the outbox backlog.
+        Idempotent.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Delivery resumed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  paused:
+                    type: boolean
+                required:
+                  - paused
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/{id}/replay:
+    post:
+      operationId: adminReplayWebhookWindow
+      summary: Replay dead-letter entries for a subscriber within a time window
+      description: "Rate-bounded: max 500 events per request by default. Idempotent
+        via `replay_marker`."
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_time:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 window start (inclusive)
+                end_time:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 window end (exclusive)
+                replay_marker:
+                  type: string
+                  description: Idempotency key — re-using returns cached result
+                max_events:
+                  type: integer
+                  exclusiveMinimum: 0
+                  description: Cap on events replayed (default 500)
+              required:
+                - start_time
+                - end_time
+      responses:
+        "200":
+          description: Replay complete
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replayed:
+                    type: boolean
+                  count:
+                    type: integer
+                  success_count:
+                    type: integer
+                  failure_count:
+                    type: integer
+                  replay_marker:
+                    type: string
+                required:
+                  - replayed
+                  - count
+                  - success_count
+                  - failure_count
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/egress-allowlist:
+    get:
+      operationId: adminListEgressAllowlist
+      summary: List egress allowlist entries for an organization
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Egress allowlist
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  egress_allowlist:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EgressAllowlistEntry"
+                required:
+                  - egress_allowlist
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    post:
+      operationId: adminAddEgressAllowlistEntry
+      summary: Add a host to an org's egress allowlist
+      description: Idempotent. Webhooks targeting URLs whose host is not on the
+        allowlist are rejected at creation time.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                host:
+                  type: string
+                  example: api.partner.com
+              required:
+                - organization_id
+                - host
+      responses:
+        "201":
+          description: Entry added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressAllowlistEntry"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: adminRemoveEgressAllowlistEntry
+      summary: Remove a host from an org's egress allowlist
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                host:
+                  type: string
+                  example: api.partner.com
+              required:
+                - organization_id
+                - host
+      responses:
+        "200":
+          description: Entry removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed:
+                    type: boolean
+                required:
+                  - removed
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/{id}/stats:
+    get:
+      operationId: adminGetWebhookSubscriberStats
+      summary: Get delivery analytics for a webhook subscriber
+      description: Aggregated delivery stats over a configurable time window (max 72 h).
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+        - name: window
+          in: query
+          schema:
+            type: string
+            default: 24h
+          description: Time window, e.g. "1h", "24h", "72h", "3d"
+      responses:
+        "200":
+          description: Subscriber delivery stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberDeliveryStats"
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/webhooks/subscribers/{id}/field-policy:
+    patch:
+      operationId: adminUpdateWebhookSubscriberFieldPolicy
+      summary: Update the field masking policy for a subscriber
+      description: Controls which payload fields are included in webhook deliveries
+        and whether PII is stripped.
+      tags:
+        - Admin Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Subscriber or dead-letter UUID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                organization_id:
+                  type: string
+                field_policy:
+                  $ref: "#/components/schemas/FieldPolicy"
+              required:
+                - organization_id
+                - field_policy
+      responses:
+        "200":
+          description: Field policy updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  field_policy:
+                    $ref: "#/components/schemas/FieldPolicy"
+                required:
+                  - id
+                  - field_policy
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
 webhooks: {}
