@@ -70,7 +70,7 @@ export const DEFAULT_SCHEMA_VERSION = 1
 export const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2])
 
 export type WebhookDeliveryPayload = {
-  /** Originating event id in {txHash}:{eventIndex} format */
+  /** Stable originating event identifier; off-chain lifecycle events use UUIDs. */
   eventId: string
   eventType: string
   data: Record<string, unknown>
