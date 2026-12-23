@@ -10,6 +10,17 @@ import { InMemoryStepUpStore, setStepUpStore } from '../services/stepUpStore.js'
 // store so these unit tests do not need a database.
 setStepUpStore(new InMemoryStepUpStore())
 
+// Step-up sessions are minted after a verified WebAuthn assertion; use the
+// same session-minting path here so these binding tests exercise real sessions.
+const issueSessionToken = async (userId: string, action?: string) => {
+  const session = await AuthService.issueStepUpSession(userId, action)
+  return {
+    nonce: session.sessionId,
+    expiresAt: session.expiresAt,
+    ttlSeconds: session.ttlSeconds,
+  }
+}
+
 /**
  * Step-up token binding and replay-window security tests.
  * 
@@ -69,7 +80,7 @@ describe('Step-up token user binding', () => {
   })
 
   it('rejects token issued for user A when used by user B', async () => {
-    const tokenA = await AuthService.issueStepUpChallenge('user-A')
+    const tokenA = await issueSessionToken('user-A')
     
     const mockReq = createMockRequest({
       userId: 'user-B',
@@ -89,7 +100,7 @@ describe('Step-up token user binding', () => {
   })
 
   it('accepts token when userId matches token binding', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -105,7 +116,7 @@ describe('Step-up token user binding', () => {
   })
 
   it('handles null/undefined userId gracefully', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: null,
@@ -121,7 +132,7 @@ describe('Step-up token user binding', () => {
   })
 
   it('rejects token with mismatched userId in middleware validation', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: 'user-2',
@@ -149,7 +160,7 @@ describe('Step-up token action binding', () => {
   })
 
   it('rejects token issued for action X when used for action Y', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1', 'cancel-vault')
+    const token = await issueSessionToken('user-1', 'cancel-vault')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -169,7 +180,7 @@ describe('Step-up token action binding', () => {
   })
 
   it('accepts token when action matches', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1', 'cancel-vault')
+    const token = await issueSessionToken('user-1', 'cancel-vault')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -186,7 +197,7 @@ describe('Step-up token action binding', () => {
   })
 
   it('tokens without explicit action work with generic resolver', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -202,7 +213,7 @@ describe('Step-up token action binding', () => {
   })
 
   it('action-bound token rejects when action does not match', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1', 'impersonate')
+    const token = await issueSessionToken('user-1', 'impersonate')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -220,7 +231,7 @@ describe('Step-up token action binding', () => {
   })
 
   it('action-bound token accepts when action matches exactly', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1', 'POST:/api/admin/impersonate/:userId')
+    const token = await issueSessionToken('user-1', 'POST:/api/admin/impersonate/:userId')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -250,7 +261,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('accepts token used within validity window', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const result = await AuthService.validateStepUpSession(token.nonce, 300)
     
@@ -258,7 +269,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('rejects token 1ms after expiry', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:05:00.001Z'))
     
@@ -267,7 +278,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('rejects token at exact expiry boundary', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:05:00.000Z'))
 
@@ -278,7 +289,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('rejects token 1ms after expiry boundary', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:05:00.001Z'))
     
@@ -287,7 +298,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('accepts token 1 second before expiry with maxAge check', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:04:59.000Z'))
     
@@ -296,7 +307,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('prevents replay of already-used token', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const firstUse = await AuthService.validateStepUpSession(token.nonce, 300)
     expect(firstUse).not.toBeNull()
@@ -306,7 +317,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('prevents replay via recordStepUpAssertion after validateStepUpSession', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     await AuthService.validateStepUpSession(token.nonce, 300)
     
@@ -315,7 +326,7 @@ describe('Step-up token replay window', () => {
   })
 
   it('prevents replay via validateStepUpSession after recordStepUpAssertion', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const firstUse = await AuthService.recordStepUpAssertion(token.nonce, 'user-1')
     expect(firstUse).toBe(true)
@@ -336,7 +347,7 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('rejects manipulated session ID', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     const manipulatedId = token.nonce + '-manipulated'
     
     const result = await AuthService.validateStepUpSession(manipulatedId, 300)
@@ -344,7 +355,7 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('rejects expired token replay attempt', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:05:01.000Z'))
     
@@ -362,7 +373,7 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('rejects token with mismatched case in userId', async () => {
-    const token = await AuthService.issueStepUpChallenge('User-1')
+    const token = await issueSessionToken('User-1')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -378,7 +389,7 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('handles concurrent validation attempts atomically', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const [result1, result2, result3] = await Promise.all([
       AuthService.validateStepUpSession(token.nonce, 300),
@@ -391,8 +402,8 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('rejects token from different session context', async () => {
-    const token1 = await AuthService.issueStepUpChallenge('user-1')
-    const token2 = await AuthService.issueStepUpChallenge('user-1')
+    const token1 = await issueSessionToken('user-1')
+    const token2 = await issueSessionToken('user-1')
     
     await AuthService.validateStepUpSession(token1.nonce, 300)
     
@@ -415,7 +426,7 @@ describe('Step-up token edge cases and attack prevention', () => {
   })
 
   it('rejects token when userId is undefined', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = {
       user: null,
@@ -468,7 +479,7 @@ describe('Step-up middleware integration', () => {
   })
 
   it('extracts session ID from body when not in header', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -486,7 +497,7 @@ describe('Step-up middleware integration', () => {
   })
 
   it('rejects a session ID supplied only in the query string', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     const mockReq = createMockRequest({
       userId: 'user-1',
@@ -510,7 +521,7 @@ describe('Step-up middleware integration', () => {
   })
 
   it('allows request with valid step-up session', async () => {
-    const token = await AuthService.issueStepUpChallenge('admin-1')
+    const token = await issueSessionToken('admin-1')
     
     const mockReq = createMockRequest({
       userId: 'admin-1',
@@ -526,7 +537,7 @@ describe('Step-up middleware integration', () => {
   })
 
   it('respects custom maxAgeSeconds parameter', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:01:01.000Z'))
     
@@ -544,7 +555,7 @@ describe('Step-up middleware integration', () => {
   })
 
   it('accepts request within custom maxAgeSeconds window', async () => {
-    const token = await AuthService.issueStepUpChallenge('user-1')
+    const token = await issueSessionToken('user-1')
     
     jest.setSystemTime(new Date('2026-06-26T00:04:30.000Z'))
     

@@ -40,6 +40,23 @@ const userIdParamSchema = z.object({
   id: z.string().uuid('id must be a valid UUID'),
 })
 
+const credentialIdSchema = z
+  .string()
+  .min(16, 'credentialId is too short.')
+  .max(1024, 'credentialId is too long.')
+  .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.')
+
+  credentialId: credentialIdSchema,
+  clientDataJSON: z.string().min(1, 'clientDataJSON is required.').max(8192, 'clientDataJSON is too long.'),
+  authenticatorData: z.string().min(1, 'authenticatorData is required.').max(8192, 'authenticatorData is too long.'),
+  signature: z.string().min(1, 'signature is required.').max(8192, 'signature is too long.'),
+const webauthnRegisterSchema = z.object({
+  nonce: z.string().min(1, 'nonce is required.').max(256, 'nonce is too long.'),
+  credentialId: credentialIdSchema.optional(),
+  clientDataJSON: z.string().min(1, 'clientDataJSON is required.').max(16384, 'clientDataJSON is too long.'),
+  attestationObject: z.string().min(1, 'attestationObject is required.').max(32768, 'attestationObject is too long.'),
+})
+
 /**
  * The userId-only login path is a development/testing helper that impersonates
  * a user by id without credentials. It must be explicitly enabled via
@@ -239,15 +256,56 @@ authRouter.post('/webauthn/challenge', authenticate, async (req, res, next) => {
   res.status(200).json(challenge)
 })
 
+authRouter.post('/webauthn/register/challenge', authenticate, async (req, res, next) => {
+  if (!req.user?.userId) {
+    return next(AppError.unauthorized('Unauthorized'))
+  }
+
+  const challenge = await AuthService.issueWebAuthnRegistrationChallenge(req.user.userId)
+  res.status(200).json(challenge)
+})
+
+authRouter.post('/webauthn/register', authJson, authenticate, async (req, res, next) => {
+  if (!req.user?.userId) {
+    return next(AppError.unauthorized('Unauthorized'))
+  }
+
+  const bodyResult = webauthnRegisterSchema.safeParse(req.body)
+  if (!bodyResult.success) {
+    return next(AppError.validation('Validation failed', bodyResult.error.format()))
+  }
+
+  const validated = bodyResult.data
+  const result = await AuthService.verifyWebAuthnRegistration({
+    nonce: validated.nonce,
+    userId: req.user.userId,
+    ...(validated.credentialId ? { credentialId: validated.credentialId } : {}),
+    clientDataJSON: validated.clientDataJSON,
+    attestationObject: validated.attestationObject,
+  })
+
+  if (!result.registered || !result.credentialId) {
+    return next(AppError.badRequest('Invalid WebAuthn registration'))
+  }
+
+  res.status(201).json({ success: true, credentialId: result.credentialId })
+})
+
 authRouter.post('/webauthn/assert', authJson, authenticate, async (req, res, next) => {
-  const { nonce, credentialId, publicKey } = req.body as { nonce?: string; credentialId?: string; publicKey?: string }
-  if (!req.user?.userId || !nonce || !credentialId || !publicKey) {
+  const { nonce, credentialId, clientDataJSON, authenticatorData, signature } = req.body as {
+    nonce?: string
+    credentialId?: string
+    clientDataJSON?: string
+    authenticatorData?: string
+    signature?: string
+  }
+  if (!req.user?.userId || !nonce || !credentialId || !clientDataJSON || !authenticatorData || !signature) {
     return next(AppError.badRequest('Missing WebAuthn assertion data'))
   }
 
-  // Strict boundary validation: nonce must be a UUID, credential material must
+  // Strict boundary validation: nonce must be a UUID, assertion material must
   // be bounded and well-formed so oversized or malformed assertions are
-  // rejected before they reach the credential store.
+  // rejected before they reach verification.
   const bodyResult = webauthnAssertSchema.safeParse(req.body)
   if (!bodyResult.success) {
     return next(AppError.validation('Validation failed', bodyResult.error.format()))
@@ -255,13 +313,22 @@ authRouter.post('/webauthn/assert', authJson, authenticate, async (req, res, nex
 
   const validated = bodyResult.data
 
-  const recorded = await AuthService.recordStepUpAssertion(validated.nonce, req.user.userId)
-  if (!recorded) {
+  // Assertions never register credentials: the credential must already exist
+  // and the signature is verified against its stored public key.
+  const result = await AuthService.verifyStepUpAssertion({
+    nonce: validated.nonce,
+    userId: req.user.userId,
+    credentialId: validated.credentialId,
+    clientDataJSON: validated.clientDataJSON,
+    authenticatorData: validated.authenticatorData,
+    signature: validated.signature,
+  })
+
+  if (!result.stepUpSessionId) {
     return next(AppError.unauthorized('Invalid or expired step-up assertion'))
   }
 
-  await AuthService.registerWebAuthnCredential(req.user.userId, validated.credentialId, validated.publicKey)
-  res.status(200).json({ success: true })
+  res.status(200).json({ success: true, stepUpSessionId: result.stepUpSessionId })
 })
 
 authRouter.post('/users/:id/role', requireJson, authenticate, requireStepUp(), async (req, res, next) => {
