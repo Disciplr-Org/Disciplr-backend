@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { validateApiKey } from '../services/apiKeys.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { requireJson } from '../middleware/requireJson.js'
+import { OAUTH_JSON_MAX_BYTES } from '../middleware/requestBodyLimits.js'
 import { authRateLimiter } from '../middleware/rateLimiter.js'
 import { getEnv } from '../config/index.js'
 import type { ApiScope } from '../types/auth.js'
@@ -59,7 +60,7 @@ export const oauthTokenRequestSchema = z.object({
   scope: z.string().max(MAX_REQUESTED_SCOPE_CHARS).optional(),
 })
 
-const oauthJson = requireJson({ maxBytes: 16384 })
+const oauthJson = requireJson({ maxBytes: OAUTH_JSON_MAX_BYTES })
 
 /**
  * Retrieve the JWT secret from validated configuration.

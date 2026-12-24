@@ -86,6 +86,7 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/admin/webhooks', '/api/v1/admin/webhooks', adminWebhooksRouter)
   mountVersionedRoute(app, '/api/verifications', '/api/v1/verifications', verificationsRouter)
   mountVersionedRoute(app, '/api/api-keys', '/api/v1/api-keys', apiKeysRouter)
+  mountVersionedRoute(app, '/api/oauth', '/api/v1/oauth', oauthRouter)
   mountVersionedRoute(app, '/api/notifications', '/api/v1/notifications', notificationsRouter)
   mountVersionedRoute(app, '/api/users/me/notification-preferences', '/api/v1/users/me/notification-preferences', notificationPreferencesRouter)
   mountVersionedRoute(app, '/api/webhooks', '/api/v1/webhooks', webhookRouter)
