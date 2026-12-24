@@ -277,14 +277,14 @@ export async function collectPersonalData(userId: string): Promise<PrivacyExport
     orgPreferencesPromise,
   ])
 
-  const vaults = capRows(vaultRows)
-  const notifications = capRows(notificationRows)
-  const memberships = capRows(membershipRows.map(sanitizeMembership))
-  const invitations = capRows(invitationRows.map(sanitizeInvitation))
-  const apiKeys = capRows(apiKeyRows.map(sanitizeApiKey))
-  const sessions = capRows(sessionRows.map(sanitizeSession))
-  const auditEvents = capRows(auditRows)
-  const orgPreferences = capRows(orgPreferenceRows)
+  const vaults = capRows<RawRow>(vaultRows)
+  const notifications = capRows<RawRow>(notificationRows)
+  const memberships = capRows<RawRow>(membershipRows.map(sanitizeMembership))
+  const invitations = capRows<RawRow>(invitationRows.map(sanitizeInvitation))
+  const apiKeys = capRows<RawRow>(apiKeyRows.map(sanitizeApiKey))
+  const sessions = capRows<RawRow>(sessionRows.map(sanitizeSession))
+  const auditEvents = capRows<RawRow>(auditRows)
+  const orgPreferences = capRows<RawRow>(orgPreferenceRows)
 
   const truncatedSections: string[] = []
   if (vaults.truncated) truncatedSections.push('vaults')
