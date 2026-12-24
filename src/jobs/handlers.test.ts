@@ -42,6 +42,7 @@ const reconcileVaults = jest.fn<
   }>
 >()
 const TransactionETLService = jest.fn<(config: Record<string, unknown>) => { reconcileVaults: typeof reconcileVaults }>()
+const resolveETLConfig = jest.fn<() => Record<string, unknown>>()
 
 // The settlement handler runs inside db.transaction(trx => ...) and reads rows through a chained
 // query builder: trx('settlement_operations').whereIn().whereNotNull().orderBy().limit().forUpdate().skipLocked()
@@ -94,6 +95,7 @@ jest.unstable_mockModule('../services/settlementOperations.js', () => ({
   recordSettlementAttemptFailure,
 }))
 jest.unstable_mockModule('../services/transactionETL.js', () => ({ TransactionETLService }))
+jest.unstable_mockModule('../services/etlWorker.js', () => ({ resolveETLConfig }))
 jest.unstable_mockModule('../db/index.js', () => ({ default: db }))
 
 // Imported by handlers.ts but not exercised by the handlers under test.
@@ -179,7 +181,13 @@ describe('createDefaultJobHandlers', () => {
     recordSettlementAttemptFailure.mockImplementation(async (_id, code) => ({ attemptCount: 1, failureCode: code }))
     purgeProcessedOutbox.mockResolvedValue(0)
     purgeDeliveryAttempts.mockResolvedValue(0)
-    TransactionETLService.mockImplementation(() => ({ reconcileVaults }))
+    resolveETLConfig.mockReset().mockReturnValue({
+      horizonUrl: 'https://horizon-testnet.stellar.org',
+      networkPassphrase: 'Test SDF Network ; September 2015',
+      batchSize: 100,
+      maxRetries: 3,
+    })
+    TransactionETLService.mockClear().mockImplementation(() => ({ reconcileVaults }))
     updateAnalyticsSummary.mockReset().mockResolvedValue(undefined)
     invalidate.mockReset().mockResolvedValue(undefined)
     invalidatePrefix.mockReset().mockResolvedValue(undefined)
@@ -355,11 +363,12 @@ describe('createDefaultJobHandlers', () => {
   describe('vault.reconcile', () => {
     const summary = { totalVaults: 10, checked: 8, driftDetected: 2, missingOnChain: 1, errors: 0 }
 
-    it('reconciles the requested vaults with the testnet defaults', async () => {
+    it('reconciles the requested vaults with the shared ETL config', async () => {
       reconcileVaults.mockResolvedValue(summary)
 
       await run('vault.reconcile', { vaultIds: ['v1', 'v2'], batchSize: 5 })
 
+      expect(resolveETLConfig).toHaveBeenCalledWith()
       expect(TransactionETLService).toHaveBeenCalledWith({
         horizonUrl: 'https://horizon-testnet.stellar.org',
         networkPassphrase: 'Test SDF Network ; September 2015',
@@ -382,9 +391,13 @@ describe('createDefaultJobHandlers', () => {
       expect(loggedLines(logSpy)[0]).toContain('vaultIds=all batchSize=50')
     })
 
-    it('uses the Horizon URL and network passphrase from the environment', async () => {
-      process.env.HORIZON_URL = 'https://horizon.example.test'
-      process.env.STELLAR_NETWORK_PASSPHRASE = 'Example Network'
+    it('preserves Horizon settings resolved by the ETL config', async () => {
+      resolveETLConfig.mockReturnValueOnce({
+        horizonUrl: 'https://horizon.example.test',
+        networkPassphrase: 'Example Network',
+        batchSize: 100,
+        maxRetries: 3,
+      })
       reconcileVaults.mockResolvedValue(summary)
 
       await run('vault.reconcile', {})
@@ -392,6 +405,18 @@ describe('createDefaultJobHandlers', () => {
       expect(TransactionETLService).toHaveBeenCalledWith(
         expect.objectContaining({ horizonUrl: 'https://horizon.example.test', networkPassphrase: 'Example Network' }),
       )
+    })
+
+    it('propagates the production ETL configuration error', async () => {
+      const failure = new Error(
+        '[ETLWorker] Refusing to start in production: HORIZON_URL not set — the ETL worker would silently sync from the Stellar TESTNET. Set HORIZON_URL and STELLAR_NETWORK_PASSPHRASE to mainnet values (or explicitly to testnet if that is intended).',
+      )
+      resolveETLConfig.mockImplementationOnce(() => {
+        throw failure
+      })
+
+      await expect(run('vault.reconcile', {})).rejects.toBe(failure)
+      expect(TransactionETLService).not.toHaveBeenCalled()
     })
 
     it('propagates a reconciliation failure for retry', async () => {
