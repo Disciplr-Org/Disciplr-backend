@@ -2170,6 +2170,89 @@ registry.registerPath({
   },
 })
 
+// ==================== PRIVACY ROUTES ====================
+
+const PrivacyExportRowsSchema = z.array(z.record(z.string(), z.unknown()))
+
+export const PrivacyExportResponseSchema = registry.register(
+  'PrivacyExportResponse',
+  z.object({
+    creator: z.string().openapi({ description: 'Creator the export was generated for', example: 'user_123' }),
+    exportDate: z.string().datetime().openapi({ example: '2026-06-02T10:00:00.000Z' }),
+    truncated: z.boolean().openapi({ description: 'True when any section hit the per-section row limit' }),
+    data: z.object({
+      vaults: PrivacyExportRowsSchema,
+      notifications: PrivacyExportRowsSchema,
+      notificationPreferences: z.object({
+        user: z.record(z.string(), z.unknown()),
+        organizations: PrivacyExportRowsSchema,
+      }),
+      memberships: PrivacyExportRowsSchema,
+      invitations: PrivacyExportRowsSchema,
+      apiKeys: PrivacyExportRowsSchema,
+      sessions: PrivacyExportRowsSchema,
+      auditEvents: PrivacyExportRowsSchema,
+      truncated: z.boolean(),
+      truncatedSections: z.array(z.string()).openapi({ description: 'Names of the sections that were truncated' }),
+    }),
+  }).openapi('PrivacyExportResponse'),
+)
+
+export const PrivacyAccountDeletionResponseSchema = registry.register(
+  'PrivacyAccountDeletionResponse',
+  z.object({
+    message: z.string().openapi({ example: 'Account data has been deleted.' }),
+    deletedCount: z.number().int().openapi({ description: 'Number of vaults deleted', example: 2 }),
+    status: z.literal('success'),
+  }).openapi('PrivacyAccountDeletionResponse'),
+)
+
+const privacyCreatorQuery = z.object({
+  creator: z.string().min(1).openapi({
+    description: 'Creator (user) ID. Must be the authenticated user unless the caller is an admin.',
+    example: 'user_123',
+  }),
+})
+
+const privacyErrorResponses = {
+  400: jsonResponse('Missing required query parameter: creator', ErrorEnvelope),
+  401: jsonResponse('Missing, invalid, or expired bearer token', z.object({ error: z.string() })),
+  404: jsonResponse(
+    'Creator not found. Non-owners receive the same response as for non-existent data, to resist enumeration.',
+    ErrorEnvelope,
+  ),
+  429: { description: 'Rate limit exceeded' },
+  500: jsonResponse('Unexpected server error', ErrorEnvelope),
+}
+
+// GET /api/privacy/export
+registry.registerPath({
+  method: 'get',
+  path: '/api/privacy/export',
+  summary: 'Export all personal data held for a creator',
+  tags: ['Privacy'],
+  security: [{ bearerAuth: [] }],
+  request: { query: privacyCreatorQuery },
+  responses: {
+    200: jsonResponse('Personal data export', PrivacyExportResponseSchema),
+    ...privacyErrorResponses,
+  },
+})
+
+// DELETE /api/privacy/account
+registry.registerPath({
+  method: 'delete',
+  path: '/api/privacy/account',
+  summary: 'Erase account data for a creator',
+  tags: ['Privacy'],
+  security: [{ bearerAuth: [] }],
+  request: { query: privacyCreatorQuery },
+  responses: {
+    200: jsonResponse('Account data deleted', PrivacyAccountDeletionResponseSchema),
+    ...privacyErrorResponses,
+  },
+})
+
 // GET /api/admin/db/metrics
 registry.registerPath({
   method: 'get',

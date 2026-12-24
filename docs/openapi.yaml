@@ -549,6 +549,113 @@ components:
         - status
         - attempts
         - maxAttempts
+    PrivacyExportResponse:
+      type: object
+      properties:
+        creator:
+          type: string
+          description: Creator the export was generated for
+          example: user_123
+        exportDate:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00.000Z
+        truncated:
+          type: boolean
+          description: True when any section hit the per-section row limit
+        data:
+          type: object
+          properties:
+            vaults:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            notifications:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            notificationPreferences:
+              type: object
+              properties:
+                user:
+                  type: object
+                  additionalProperties: {}
+                organizations:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: {}
+              required:
+                - user
+                - organizations
+            memberships:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            invitations:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            apiKeys:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            sessions:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            auditEvents:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            truncated:
+              type: boolean
+            truncatedSections:
+              type: array
+              items:
+                type: string
+              description: Names of the sections that were truncated
+          required:
+            - vaults
+            - notifications
+            - notificationPreferences
+            - memberships
+            - invitations
+            - apiKeys
+            - sessions
+            - auditEvents
+            - truncated
+            - truncatedSections
+      required:
+        - creator
+        - exportDate
+        - truncated
+        - data
+    PrivacyAccountDeletionResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Account data has been deleted.
+        deletedCount:
+          type: integer
+          description: Number of vaults deleted
+          example: 2
+        status:
+          type: string
+          enum:
+            - success
+      required:
+        - message
+        - deletedCount
+        - status
     PagePagination:
       type: object
       properties:
@@ -2533,14 +2640,24 @@ paths:
                   minLength: 16
                   maxLength: 1024
                   pattern: ^[A-Za-z0-9_-]+$
-                publicKey:
+                clientDataJSON:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                authenticatorData:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                signature:
                   type: string
                   minLength: 1
                   maxLength: 8192
               required:
                 - nonce
                 - credentialId
-                - publicKey
+                - clientDataJSON
+                - authenticatorData
+                - signature
       responses:
         "200":
           description: Assertion accepted
@@ -5947,6 +6064,122 @@ paths:
           description: Invalid or expired download token
         "404":
           description: Export not ready or not found
+  /api/privacy/export:
+    get:
+      summary: Export all personal data held for a creator
+      tags:
+        - Privacy
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Creator (user) ID. Must be the authenticated user unless the caller
+              is an admin.
+            example: user_123
+          required: true
+          description: Creator (user) ID. Must be the authenticated user unless the caller
+            is an admin.
+          name: creator
+          in: query
+      responses:
+        "200":
+          description: Personal data export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyExportResponse"
+        "400":
+          description: "Missing required query parameter: creator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Creator not found. Non-owners receive the same response as for
+            non-existent data, to resist enumeration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Rate limit exceeded
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/privacy/account:
+    delete:
+      summary: Erase account data for a creator
+      tags:
+        - Privacy
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Creator (user) ID. Must be the authenticated user unless the caller
+              is an admin.
+            example: user_123
+          required: true
+          description: Creator (user) ID. Must be the authenticated user unless the caller
+            is an admin.
+          name: creator
+          in: query
+      responses:
+        "200":
+          description: Account data deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyAccountDeletionResponse"
+        "400":
+          description: "Missing required query parameter: creator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Creator not found. Non-owners receive the same response as for
+            non-existent data, to resist enumeration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Rate limit exceeded
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/admin/db/metrics:
     get:
       summary: Get database pool metrics
