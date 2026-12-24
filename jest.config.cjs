@@ -32,11 +32,15 @@ module.exports = {
   // node:test API integration suites listed below (including the apilib
   // suites) run via `npm run test:api`. The prismaScope suites below have
   // been ported to Jest and are intentionally not excluded.
+  //
+  // tests/multiVerifier.test.ts was previously excluded because it imported
+  // 'bun:test' and used mock.module(). It has been ported to Jest ESM
+  // (jest.unstable_mockModule + dynamic await import) in issue #1823 and
+  // is no longer excluded.
   testPathIgnorePatterns: [
     "/node_modules/",
     // bun:test / mock.module()
     "<rootDir>/src/tests/privacy-logger.allowlist.test.ts",
-    "<rootDir>/tests/multiVerifier.test.ts",
     // node:test
     "<rootDir>/src/tests/apiKeyScopes.test.ts",
     // node:test API integration suites, run via `npm run test:api`
