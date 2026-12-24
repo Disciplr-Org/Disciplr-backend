@@ -11,6 +11,12 @@ import {
   AdminWebhookSubscriberSchema,
   EgressAllowlistEntrySchema,
   SubscriberDeliveryStatsSchema,
+  NotificationSchema,
+  NotificationListResponseSchema,
+  UserNotificationPreferencesSchema,
+  UpdateUserNotificationPreferencesSchema,
+  OrgNotificationPreferencesSchema,
+  UpdateOrgNotificationPreferencesSchema,
 } from '../docs/openapi-generator.js'
 
 describe('OpenAPI export schemas', () => {
@@ -77,9 +83,7 @@ describe('OpenAPI export schemas', () => {
   })
 })
 
-// TODO(ci): re-enable — notification/notification-preference paths were never
-// registered in src/docs/openapi-generator.ts (#1873 added only these tests).
-describe.skip('OpenAPI notification routes and schemas', () => {
+describe('OpenAPI notification routes and schemas', () => {
   it('registers all notification and notification preference paths', () => {
     const spec = generateOpenApiSpec() as unknown as {
       paths: Record<string, Record<string, { tags?: string[]; security?: unknown }>>

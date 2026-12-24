@@ -184,7 +184,11 @@ export const createAccountLoginLimiter = () => {
       if (typeof email === 'string') {
         return `account:${email.trim().toLowerCase()}`
       }
-      // Fallback: if no email, use IP so the limiter still functions
+      const userId = (req as Request & { user?: { userId?: string } }).user?.userId
+      if (typeof userId === 'string' && userId.length > 0) {
+        return `account-user:${userId}`
+      }
+      // Fallback: if no email or authenticated user, use IP so the limiter still functions
       return `account-unknown:${normalizeIp(req)}`
     },
   })

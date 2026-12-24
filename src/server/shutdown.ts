@@ -97,7 +97,7 @@ export function createShutdownHandler(options: ShutdownOptions) {
         const start = Date.now();
         while (getInFlightCount() > 0 && Date.now() - start < drainMs) {
           // wait a short interval
-          // eslint-disable-next-line no-await-in-loop
+           
           await new Promise((r) => setTimeout(r, 100));
         }
 

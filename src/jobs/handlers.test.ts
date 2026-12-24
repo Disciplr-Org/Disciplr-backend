@@ -19,6 +19,9 @@ type SettlementOperation = {
 type Submission = { status: string; txHash?: string; error?: string }
 
 const cleanupExpiredSessions = jest.fn<(batchSize: number) => Promise<number>>()
+const updateAnalyticsSummary = jest.fn<() => Promise<void>>()
+const invalidate = jest.fn<(key: string, orgId?: string) => Promise<void>>()
+const invalidatePrefix = jest.fn<(prefix: string, orgId?: string) => Promise<void>>()
 const purgeSoftDeletedVaults = jest.fn<(organizationId: string, batchSize?: number) => Promise<number>>()
 const purgeProcessedOutbox = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
 const purgeDeliveryAttempts = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
@@ -53,6 +56,15 @@ const builder = {
 }
 const trx = jest.fn<(table: string) => typeof builder>(() => builder)
 const transaction = jest.fn(async (callback: (t: typeof trx) => Promise<void>) => callback(trx))
+const vaultQuery = {
+  select: jest.fn(),
+  where: jest.fn(),
+  first: jest.fn<() => Promise<{ organization_id: string | null } | undefined>>(),
+}
+const db = Object.assign(jest.fn(() => vaultQuery), { transaction })
+
+vaultQuery.select.mockReturnValue(vaultQuery)
+vaultQuery.where.mockReturnValue(vaultQuery)
 
 jest.unstable_mockModule('../services/session.js', () => ({
   cleanupExpiredSessions,
@@ -82,7 +94,7 @@ jest.unstable_mockModule('../services/settlementOperations.js', () => ({
   recordSettlementAttemptFailure,
 }))
 jest.unstable_mockModule('../services/transactionETL.js', () => ({ TransactionETLService }))
-jest.unstable_mockModule('../db/index.js', () => ({ default: { transaction } }))
+jest.unstable_mockModule('../db/index.js', () => ({ default: db }))
 
 // Imported by handlers.ts but not exercised by the handlers under test.
 jest.unstable_mockModule('../services/notifications/factory.js', () => ({}))
@@ -95,7 +107,11 @@ jest.unstable_mockModule('../services/vaultExpiry.service.js', () => ({
   processDeferredReminders: jest.fn(),
 }))
 jest.unstable_mockModule('../lib/audit-logs.js', () => ({ createAuditLog: jest.fn() }))
-jest.unstable_mockModule('../services/analytics.service.js', () => ({ renderOrgAnalyticsSnapshot: jest.fn() }))
+jest.unstable_mockModule('../services/analytics.service.js', () => ({
+  renderOrgAnalyticsSnapshot: jest.fn(),
+  updateAnalyticsSummary,
+}))
+jest.unstable_mockModule('../lib/cache.js', () => ({ invalidate, invalidatePrefix }))
 jest.unstable_mockModule('../services/analyticsReports.js', () => ({
   saveOrgReport: jest.fn(),
   getAllOrgIds: jest.fn(),
@@ -164,6 +180,10 @@ describe('createDefaultJobHandlers', () => {
     purgeProcessedOutbox.mockResolvedValue(0)
     purgeDeliveryAttempts.mockResolvedValue(0)
     TransactionETLService.mockImplementation(() => ({ reconcileVaults }))
+    updateAnalyticsSummary.mockReset().mockResolvedValue(undefined)
+    invalidate.mockReset().mockResolvedValue(undefined)
+    invalidatePrefix.mockReset().mockResolvedValue(undefined)
+    vaultQuery.first.mockReset().mockResolvedValue({ organization_id: null })
   })
 
   afterEach(() => {
@@ -243,6 +263,46 @@ describe('createDefaultJobHandlers', () => {
     it('propagates a cleanup failure for retry', async () => {
       cleanupExpiredSessions.mockRejectedValue(new Error('db unavailable'))
       await expect(run('sessions.cleanup', {})).rejects.toThrow('db unavailable')
+    })
+  })
+
+  describe('analytics.recompute', () => {
+    it('recomputes global analytics and reports the work', async () => {
+      await run('analytics.recompute', { scope: 'global' })
+
+      expect(updateAnalyticsSummary).toHaveBeenCalledTimes(1)
+      expect(loggedLines(logSpy)[0]).toMatch(
+        /^\[jobs:analytics\.recompute\] scope=global recomputed=1 invalidations=1 duration_ms=\d+ reason=unspecified attempt=2$/,
+      )
+    })
+
+    it('invalidates vault and organization analytics caches', async () => {
+      vaultQuery.first.mockResolvedValue({ organization_id: 'org-1' })
+
+      await run('analytics.recompute', { scope: 'vault', entityId: 'vault-1' })
+
+      expect(db).toHaveBeenCalledWith('vaults')
+      expect(invalidate).toHaveBeenNthCalledWith(1, 'vault:vault-1', 'org-1')
+      expect(invalidate).toHaveBeenNthCalledWith(2, 'vault:vault-1:org')
+      expect(invalidatePrefix).toHaveBeenCalledWith('analytics:', 'org-1')
+      expect(invalidate).toHaveBeenNthCalledWith(3, 'analytics:overall')
+      expect(loggedLines(logSpy)[0]).toMatch(
+        /^\[jobs:analytics\.recompute\] scope=vault entity=vault-1 invalidations=4 duration_ms=\d+ reason=unspecified attempt=2$/,
+      )
+    })
+
+    it('fails validation when vault scope has no entity ID', async () => {
+      await expect(run('analytics.recompute', { scope: 'vault' })).rejects.toThrow(
+        'entityId is required for vault scope',
+      )
+
+      expect(invalidate).not.toHaveBeenCalled()
+    })
+
+    it('fails explicitly for unsupported user scope', async () => {
+      await expect(run('analytics.recompute', { scope: 'user', entityId: 'user-1' })).rejects.toThrow(
+        'not supported',
+      )
     })
   })
 

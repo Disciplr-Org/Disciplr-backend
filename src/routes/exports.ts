@@ -21,7 +21,7 @@ import { checkAndIncrementExportQuota } from '../services/exportQuota.js'
 import { getEnv } from '../config/index.js'
 import { resolveS3Config, getExportSignedUrl } from '../services/exportS3.js'
 import { createAuditLog } from '../lib/audit-logs.js'
-import { isOrgMember } from '../models/organizations.js'
+import { resolveEffectiveOrgRole } from '../services/membership.js'
 
 /**
  * Derive the org identifier used for quota and access-control decisions.
@@ -451,7 +451,7 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
     await sendExport(res, job, req)
   })
 
-  router.get('/:id/download', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  router.get('/:id/download', authenticate, async (req: AuthenticatedRequest, res: Response, next) => {
     const parseResult = JobIdSchema.safeParse(req.params.id)
     if (!parseResult.success) {
       res.status(400).json({ error: 'Invalid id parameter' })
@@ -467,7 +467,29 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
 
     const callerOrgId = resolveOrgId(req)
     const jobOrgId = job.orgId ?? job.userId
-    const isOwner = (jobOrgId === callerOrgId) || (job.userId === req.user!.userId) || isOrgMember(jobOrgId, req.user!.userId)
+
+    // The creator always owns their export; skip the membership lookup.
+    const isCreator = job.userId === req.user!.userId
+    // The org-quota key matches the job's org when jobOrgId is a real org id.
+    const isOrgMatch = jobOrgId === callerOrgId
+
+    let isOrgMemberResult = false
+    if (!isCreator && !isOrgMatch) {
+      // Personal exports (jobOrgId === job.userId) have no org to check.
+      const isPersonal = jobOrgId === job.userId
+      if (!isPersonal) {
+        try {
+          const role = await resolveEffectiveOrgRole(req.user!.userId, jobOrgId)
+          isOrgMemberResult = role !== null
+        } catch (err) {
+          // A DB error must not silently grant access — propagate as 500.
+          next(err)
+          return
+        }
+      }
+    }
+
+    const isOwner = isCreator || isOrgMatch || isOrgMemberResult
 
     if (!isOwner && req.user!.role !== 'ADMIN') {
       res.status(403).json({ error: 'Forbidden: Cross-organization export download rejected' })

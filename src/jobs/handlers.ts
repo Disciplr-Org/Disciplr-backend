@@ -27,7 +27,9 @@ import {
 } from '../services/retention.js'
 import { relayOutboxBatch } from '../services/outboxRelay.js'
 import { runReindexBatches } from '../services/evidenceReindex.js'
-import { renderOrgAnalyticsSnapshot } from '../services/analytics.service.js'
+import { renderOrgAnalyticsSnapshot, updateAnalyticsSummary } from '../services/analytics.service.js'
+import { analyticsRecomputePayloadSchema } from '../lib/validation.js'
+import { invalidate, invalidatePrefix } from '../lib/cache.js'
 import {
   saveOrgReport,
   getAllOrgIds,
@@ -202,12 +204,43 @@ export const createDefaultJobHandlers = (
   }
 
   jobHandlers['analytics.recompute'] = async (payload, context) => {
-    await sleep(120)
-    const entity = payload.entityId ?? 'all'
-    const reason = payload.reason ?? 'unspecified'
+    const startedAt = Date.now()
+    const validatedPayload = analyticsRecomputePayloadSchema.parse(payload)
+    const reason = validatedPayload.reason ?? 'unspecified'
+
+    if (validatedPayload.scope === 'global') {
+      await updateAnalyticsSummary()
+      logJob(
+        'analytics.recompute',
+        `scope=global recomputed=1 invalidations=1 duration_ms=${Date.now() - startedAt} reason=${reason} attempt=${context.attempt}`,
+      )
+      return
+    }
+
+    if (validatedPayload.scope === 'user') {
+      throw new Error('Analytics recompute for user scope is not supported')
+    }
+
+    const entityId = validatedPayload.entityId
+    if (!entityId) {
+      throw new Error('entityId is required for vault scope')
+    }
+
+    const vault = await db('vaults')
+      .select('organization_id')
+      .where({ id: entityId })
+      .first()
+    const orgId = vault?.organization_id ?? undefined
+    await invalidate(`vault:${entityId}`, orgId)
+    await invalidate(`vault:${entityId}:org`)
+    if (orgId) {
+      await invalidatePrefix('analytics:', orgId)
+    }
+    await invalidate('analytics:overall')
+
     logJob(
       'analytics.recompute',
-      `scope=${payload.scope} entity=${entity} reason=${reason} attempt=${context.attempt}`,
+      `scope=vault entity=${entityId} invalidations=${orgId ? 4 : 3} duration_ms=${Date.now() - startedAt} reason=${reason} attempt=${context.attempt}`,
     )
   }
 

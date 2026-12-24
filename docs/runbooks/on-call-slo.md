@@ -21,7 +21,7 @@ This table lists all monitored Prometheus gauges relevant to SLO tracking. All g
 | `disciplr_db_waiting_clients` | Number of clients waiting for a DB connection | Gauge | None (aggregate only) |
 | `disciplr_horizon_listener_lag` | Lag (in ledgers) between Horizon and our listener | Gauge | None (aggregate only) |
 | `disciplr_outbox_relay_lag_seconds` | Outbox relay lag in seconds (oldest unprocessed row age) | Gauge | None (aggregate only) |
-| `disciplr_job_failed_total` | Total number of failed jobs | Gauge | None (aggregate only) |
+| `disciplr_job_failed_total` | Total number of failed jobs | Counter | None (aggregate only) |
 
 **Note:** All gauges are aggregate-only (no tenant/org/user labels) to prevent leaking tenant identity through metrics.
 

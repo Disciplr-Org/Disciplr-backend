@@ -4,7 +4,8 @@
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 
-const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
+// Pinned to SDK v14: v17 changes hash()/XDR accessors that the signature and argument checks below rely on.
+const sdk = createRequire(import.meta.url)('stellar-sdk-v14')
 const { rpc, Contract, TransactionBuilder, Address, Keypair, nativeToScVal, scValToNative, xdr, BASE_FEE } = sdk
 
 export class OnchainError extends Error {

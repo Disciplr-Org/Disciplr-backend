@@ -368,13 +368,20 @@ export function decodeTxResult(
 ): { kind: 'contract' | 'tx'; code: string } | null {
   if (!raw) return null
   try {
-    const res = (
-      typeof raw === 'string' ? xdr.TransactionResult.fromXDR(raw, 'base64') : raw
-    ) as DecodedTransactionResult
-    const code: string = res.result().switch().name
+    // SDK v17 exposes XDR unions as properties (`type`), older versions as accessor functions; read both.
+    const get = (o: any, k: string): any => (typeof o?.[k] === 'function' ? o[k]() : o?.[k])
+    const unionName = (u: any): any => (typeof u?.switch === 'function' ? u.switch()?.name : u?.type)
+    const TxResult = xdr.TransactionResult
+    const res: any = typeof raw === 'string'
+      ? (TxResult.fromXdr ? TxResult.fromXdr(raw, 'base64') : TxResult.fromXDR(raw, 'base64'))
+      : raw
+    const result = get(res, 'result')
+    const code: string | undefined = unionName(result)
+    if (!code) return null
     if (code === 'txFailed') {
-      const op = res.result().results?.()?.[0]?.tr?.()
-      const opCode: string | undefined = op?.value?.()?.switch?.()?.name
+      const tr = get(get(result, 'results')?.[0], 'tr')
+      const inner = typeof tr?.value === 'function' ? tr.value() : tr?.[`${tr?.type}Result`]
+      const opCode: string | undefined = unionName(inner)
       if (opCode && opCode !== 'invokeHostFunctionSuccess') return { kind: 'contract', code: opCode }
     }
     return { kind: 'tx', code }
@@ -834,27 +841,35 @@ export const createDefaultSorobanClient = (
     const {
       Contract,
       rpc: SorobanRpc,
+      TransactionBuilder,
+      BASE_FEE,
       nativeToScVal,
       scValToNative,
     } = await import('@stellar/stellar-sdk')
 
-    const server = new SorobanRpc.Server(config.rpcUrl as string)
-    const contract = new Contract(config.contractId)
-
     try {
+      const rpcUrl = config.rpcUrl ?? config.rpcUrls[0]
+      if (!rpcUrl) throw new Error('Soroban RPC URL is not configured')
+
+      const server = new SorobanRpc.Server(rpcUrl)
+      const contract = new Contract(config.contractId)
       const callOp = contract.call('get_vault', nativeToScVal(vaultId, { type: 'string' }))
+      const account = await server.getAccount(config.sourceAccount)
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: config.networkPassphrase,
+      })
+        .addOperation(callOp)
+        .setTimeout(30)
+        .build()
 
-      // Trust boundary: SorobanRpc.Server.simulateTransaction expects a Transaction,
-      // while this legacy helper passes the Operation directly (and tests mock simulateTransaction).
-      const result = (await server.simulateTransaction(
-        callOp as unknown as Parameters<typeof server.simulateTransaction>[0],
-      )) as { result?: StellarXdr.ScVal | null }
+      const result = await server.simulateTransaction(tx)
 
-      if (result.result === undefined || result.result === null) {
+      if (!('result' in result) || result.result == null) {
         return null
       }
 
-      const decoded = scValToNative(result.result) as Partial<OnChainVaultState>
+      const decoded = scValToNative(result.result.retval)
 
       return {
         vault_id: decoded.vault_id || vaultId,
