@@ -93,7 +93,10 @@ export async function runSorobanBootPrecheck(
   }
 
   try {
-    const rpcUrl = (config as any).rpcUrls?.[0] ?? (config as any).rpcUrl
+    const rpcUrl = config.rpcUrls?.[0] ?? config.rpcUrl
+    if (!rpcUrl) {
+      throw new Error('Soroban RPC URL is not configured')
+    }
     const funded = await isAccountFunded(config.sourceAccount, rpcUrl, fetchFn)
     if (funded) {
       log('info', 'soroban.boot.already_funded', { account: config.sourceAccount })

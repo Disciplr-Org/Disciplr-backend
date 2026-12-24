@@ -167,13 +167,11 @@ export const resolveKeys = (): FieldEncryptionKey[] => {
       const entry = parsed[i]
       const isActive = i === 0
 
+      const record =
+        typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : null
+
       // Shape validation
-      if (
-        typeof entry !== 'object' ||
-        entry === null ||
-        typeof (entry as any).kid !== 'string' ||
-        typeof (entry as any).key !== 'string'
-      ) {
+      if (!record || typeof record.kid !== 'string' || typeof record.key !== 'string') {
         const msg =
           `FIELD_ENCRYPTION_KEYS[${i}] must be an object with string "kid" and "key" fields`
         if (isActive) {
@@ -183,10 +181,10 @@ export const resolveKeys = (): FieldEncryptionKey[] => {
         continue
       }
 
-      const kid = (entry as any).kid as string
+      const kid = record.kid
       let keyBuf: Buffer
       try {
-        keyBuf = decodeKey(kid, (entry as any).key as string)
+        keyBuf = decodeKey(kid, record.key)
       } catch (e) {
         if (isActive) {
           throw e

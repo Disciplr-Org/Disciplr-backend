@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import { getEnv } from '../config/env.js'
 import { getPrisma } from '../lib/prismaScope.js'
 import { hashPassword, comparePassword, generateAccessToken, generateRefreshToken, verifyRefreshToken, hashToken } from '../lib/auth-utils.js'
@@ -5,7 +6,7 @@ import { createAuditLog } from '../lib/audit-logs.js'
 import { RegisterInput, LoginInput } from '../lib/validation.js'
 import { UserRole } from '../types/user.js'
 import { randomUUID } from 'node:crypto'
-import { AppError } from '../middleware/errorHandler.js'
+import { AppError, ErrorCode } from '../middleware/errorHandler.js'
 import { recordSession, revokeAllUserSessions } from './session.js'
 import { getStepUpStore, STEP_UP_SESSION_PREFIX } from './stepUpStore.js'
 import { verifyAssertion, verifyRegistrationAttestation } from './webauthn.js'
@@ -81,7 +82,7 @@ export class AuthService {
         throw new Error('Password rejected')
     }
 
-    private static async revokeRefreshTokenFamily(userId: string, token: string, familyId?: string | null, tx?: any) {
+    private static async revokeRefreshTokenFamily(userId: string, token: string, familyId?: string | null, tx?: Prisma.TransactionClient) {
         const tokenHash = hashToken(token)
         const client = tx ?? getPrisma()
         const now = new Date()
@@ -118,8 +119,8 @@ export class AuthService {
             })
 
             return { id: user.id, email: user.email, role: user.role }
-        } catch (error: any) {
-            if (error.code === 'P2002') {
+        } catch (error: unknown) {
+            if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'P2002') {
                 throw new Error('Email already in use')
             }
             throw error
@@ -189,7 +190,7 @@ export class AuthService {
         const accessExpiresAt = new Date(Date.now() + 15 * 60 * 1000) // 15 minutes
         const tokenHash = hashToken(refreshTokenValue)
 
-        const loggedInUser = await prisma.$transaction(async (tx: any) => {
+        const loggedInUser = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const updatedUser = await tx.user.update({
                 where: { id: user.id },
                 data: { lastLoginAt },
@@ -229,14 +230,14 @@ export class AuthService {
         try {
             verifyRefreshToken(token, getEnv())
         } catch {
-            throw new AppError(401, 'UNAUTHORIZED' as any, 'Invalid refresh token')
+            throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Invalid refresh token')
         }
 
         const tokenHash = hashToken(token)
         const prisma = getPrisma()
 
         try {
-            return await prisma.$transaction(async (tx: any) => {
+            return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
                 const now = new Date()
 
                 // Atomic compare-and-set: revoke the token only if it is currently valid and unrevoked
@@ -267,7 +268,7 @@ export class AuthService {
                         )
                     }
 
-                    throw new AppError(401, 'UNAUTHORIZED' as any, 'Invalid refresh token')
+                    throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Invalid refresh token')
                 }
 
                 // CAS succeeded! Fetch the rotated token details
@@ -277,7 +278,7 @@ export class AuthService {
                 })
 
                 if (!storedToken || !storedToken.user) {
-                    throw new AppError(401, 'UNAUTHORIZED' as any, 'Invalid refresh token')
+                    throw new AppError(401, ErrorCode.UNAUTHORIZED, 'Invalid refresh token')
                 }
 
                 const familyId = storedToken.familyId ?? randomUUID()
@@ -320,7 +321,7 @@ export class AuthService {
                 throw error
             }
             // Infrastructure or database failure rethrown as 503 Service Unavailable
-            throw new AppError(503, 'INTERNAL_ERROR' as any, 'Database operation failed')
+            throw new AppError(503, ErrorCode.INTERNAL_ERROR, 'Database operation failed')
         }
     }
 

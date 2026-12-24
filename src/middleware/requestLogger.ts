@@ -65,8 +65,8 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
   const userRole = req.headers['x-user-role'] as string | undefined
   const contentLength = req.headers['content-length']
 
-  ;(req as any).correlationId = correlationId
-  ;(req as any).logger = requestLogger
+  req.correlationId = correlationId
+  req.logger = requestLogger
 
   res.on('finish', () => {
     const durationMs = Date.now() - start

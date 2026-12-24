@@ -9,7 +9,7 @@ import type {
 } from '../types/vaults.js'
 import { MemoTooLongError } from '../types/vaults.js'
 import { retryWithBackoff, sleep, type RetryConfig } from '../utils/retry.js'
-import { StrKey } from '@stellar/stellar-sdk'
+import { StrKey, type xdr as StellarXdr } from '@stellar/stellar-sdk'
 import { AppError, SorobanTimeoutError } from '../middleware/errorHandler.js'
 import { getTracer } from '../observability/tracing.js'
 import { runInSubmitLane } from './sorobanSubmitLane.js'
@@ -265,8 +265,8 @@ export class SorobanRpcPool {
   startProbing(): void {
     if (this.timer) return
     this.timer = setInterval(() => void this._probeDownEndpoints(), this.probeIntervalMs)
-    if (typeof (this.timer as any).unref === 'function') {
-      (this.timer as any).unref()
+    if (typeof this.timer.unref === 'function') {
+      this.timer.unref()
     }
   }
 
@@ -354,17 +354,26 @@ export class SorobanTxError extends Error {
   }
 }
 
+interface DecodedTransactionResult {
+  result(): {
+    switch(): { name: string }
+    results?(): Array<{ tr?: () => { value?: () => { switch?: () => { name?: string } } } }>
+  }
+}
+
 /** Decode a TransactionResult (object or base64 XDR) into a structured code. */
 export function decodeTxResult(
   raw: unknown,
-  xdr: any,
+  xdr: { TransactionResult: { fromXDR: (input: string, format: 'base64') => unknown } },
 ): { kind: 'contract' | 'tx'; code: string } | null {
   if (!raw) return null
   try {
-    const res: any = typeof raw === 'string' ? xdr.TransactionResult.fromXDR(raw, 'base64') : raw
+    const res = (
+      typeof raw === 'string' ? xdr.TransactionResult.fromXDR(raw, 'base64') : raw
+    ) as DecodedTransactionResult
     const code: string = res.result().switch().name
     if (code === 'txFailed') {
-      const op = res.result().results()?.[0]?.tr?.()
+      const op = res.result().results?.()?.[0]?.tr?.()
       const opCode: string | undefined = op?.value?.()?.switch?.()?.name
       if (opCode && opCode !== 'invokeHostFunctionSuccess') return { kind: 'contract', code: opCode }
     }
@@ -378,7 +387,7 @@ export function decodeTxResult(
 async function submitTransaction(
   config: SorobanConfig,
   methodName: string,
-  scVals: any[],
+  scVals: StellarXdr.ScVal[],
   loadSdk: StellarSdkLoader = () => import('@stellar/stellar-sdk'),
   pool?: SorobanRpcPool,
 ): Promise<{ txHash: string }> {
@@ -406,7 +415,7 @@ async function submitTransaction(
 async function submitTransactionInLane(
   config: SorobanConfig,
   methodName: string,
-  scVals: any[],
+  scVals: StellarXdr.ScVal[],
   loadSdk: StellarSdkLoader = () => import('@stellar/stellar-sdk'),
   pool?: SorobanRpcPool,
 ): Promise<{ txHash: string }> {
@@ -452,7 +461,7 @@ async function submitTransactionInLane(
 
           const txTimeoutSecs = config.txTimeoutSecs ?? DEFAULT_TX_TIMEOUT_SECS
 
-          const buildSigned = async (): Promise<any> => {
+          const buildSigned = async () => {
             const account = await retryRpc('getAccount', config, () =>
               server.getAccount(config.sourceAccount),
             )
@@ -463,7 +472,7 @@ async function submitTransactionInLane(
               .addOperation(callOp)
               .setTimeout(txTimeoutSecs)
               .build()
-            const p: any = await retryRpc('prepareTransaction', config, () =>
+            const p = await retryRpc('prepareTransaction', config, () =>
               server.prepareTransaction(tx),
             )
             p.sign(keypair)
@@ -474,7 +483,7 @@ async function submitTransactionInLane(
           let maxTimeMs = Date.now() + txTimeoutSecs * 1000
           let rebuilt = false
           let resends = 0
-          let response: any
+          let response: Awaited<ReturnType<typeof server.sendTransaction>>
 
           // sendTransaction is retried on the SAME endpoint for transient network
           // errors; switching endpoints only happens if it never returns at all.
@@ -528,18 +537,25 @@ async function submitTransactionInLane(
               if (Date.now() >= deadline) {
                 throw new SorobanTimeoutError(response.hash, config.submitTimeoutMs)
               }
-              const result: any = await server.getTransaction(response.hash)
+              const result = await server.getTransaction(response.hash)
               if (result.status === 'NOT_FOUND') {
                 throw Object.assign(new Error('transaction_pending'), { retryable: true })
               }
               return result
             },
             pollConfig,
-            (err) => !!(err as any).retryable,
+            (err) =>
+              Boolean(
+                err &&
+                  typeof err === 'object' &&
+                  'retryable' in err &&
+                  (err as { retryable?: unknown }).retryable,
+              ),
           )
 
           if (getResponse.status !== 'SUCCESS') {
-            const decoded = decodeTxResult(getResponse.resultXdr, xdr)
+            const resultXdr = 'resultXdr' in getResponse ? getResponse.resultXdr : undefined
+            const decoded = decodeTxResult(resultXdr, xdr)
             throw new SorobanTxError(
               `Soroban transaction did not succeed: ${getResponse.status}${decoded ? ` (${decoded.code})` : ''}`,
               decoded?.kind ?? 'tx',
@@ -549,7 +565,7 @@ async function submitTransactionInLane(
 
           activePool.recordSuccess(url)
           span.setAttribute('soroban.tx_hash', response.hash)
-          span.setStatus({ code: 'OK' } as any)
+          span.setStatus({ code: 'OK' })
           outcome = 'success'
           return { txHash: response.hash }
 
@@ -644,7 +660,7 @@ export interface OnChainVaultState {
   status: 'active' | 'completed' | 'failed' | 'cancelled'
 }
 
-type StellarSdkLoader = () => Promise<any>
+type StellarSdkLoader = () => Promise<typeof import('@stellar/stellar-sdk')>
 
 const withRpcTimeout = async <T>(
   operation: Promise<T>,
@@ -826,15 +842,19 @@ export const createDefaultSorobanClient = (
     const contract = new Contract(config.contractId)
 
     try {
-      const callOp: any = contract.call('get_vault', nativeToScVal(vaultId, { type: 'string' }))
+      const callOp = contract.call('get_vault', nativeToScVal(vaultId, { type: 'string' }))
 
-      const result: any = await server.simulateTransaction(callOp)
+      // Trust boundary: SorobanRpc.Server.simulateTransaction expects a Transaction,
+      // while this legacy helper passes the Operation directly (and tests mock simulateTransaction).
+      const result = (await server.simulateTransaction(
+        callOp as unknown as Parameters<typeof server.simulateTransaction>[0],
+      )) as { result?: StellarXdr.ScVal | null }
 
       if (result.result === undefined || result.result === null) {
         return null
       }
 
-      const decoded = scValToNative(result.result)
+      const decoded = scValToNative(result.result) as Partial<OnChainVaultState>
 
       return {
         vault_id: decoded.vault_id || vaultId,

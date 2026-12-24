@@ -299,7 +299,7 @@ graphqlRouter.use(
   createHandler({
     schema,
     context: async (req) => {
-      const raw = (req as any).raw
+      const raw = req.raw
       const orgId: string = raw?.params?.orgId ?? raw?.orgId ?? ''
 
       if (!orgId) {

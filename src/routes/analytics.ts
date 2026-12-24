@@ -3,7 +3,7 @@ import { authenticate } from '../middleware/auth.js'
 import { authenticateApiKey } from '../middleware/apiKeyAuth.js'
 import { ApiScope } from '../types/auth.js'
 import { MilestoneService } from '../services/milestonesDb.js'
-import { MilestoneRepositoryEnhanced } from '../repositories/milestoneRepositoryEnhanced.js'
+import { MilestoneRepositoryEnhanced, type MilestoneEvent } from '../repositories/milestoneRepositoryEnhanced.js'
 import { utcNow } from '../utils/timestamps.js'
 import { db as knexDb } from '../db/index.js'
 import { readAnalyticsSummary } from '../db/database.js'
@@ -56,7 +56,7 @@ const buildTrendBuckets = (
   from: Date,
   to: Date,
   groupBy: TrendGroupBy,
-  events: any[],
+  events: MilestoneEvent[],
 ): TrendBucket[] => {
   const bucketDuration = getBucketDuration(groupBy)
   const buckets = new Map<number, TrendBucket>()
@@ -73,6 +73,7 @@ const buildTrendBuckets = (
   }
 
   for (const event of events) {
+    if (!event.timestamp) continue
     const eventTime = new Date(event.timestamp).getTime()
     const bucketIndex = Math.floor((eventTime - from.getTime()) / bucketDuration)
     const bucketStart = from.getTime() + bucketIndex * bucketDuration

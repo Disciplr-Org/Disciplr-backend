@@ -34,6 +34,7 @@ import {
   checkAndIncrementReportQuota,
 } from '../services/analyticsReports.js'
 import { resolveS3Config, uploadToS3 } from '../services/exportS3.js'
+import type { Knex } from 'knex'
 import db from '../db/index.js'
 
 export interface EmbeddingReindexDependencies {
@@ -358,11 +359,20 @@ export const createDefaultJobHandlers = (
     const batchSize = Math.min(Math.max(payload.batchSize ?? 20, 1), 100)
     const now = new Date()
 
-    await db.transaction(async (trx: any) => {
+    interface SavedSearchRow {
+      id: string
+      org_id: string
+      name: string
+      query_definition: Parameters<typeof runSavedSearch>[1]
+      last_result_hash: string | null
+      alert_recipient: string | null
+    }
+
+    await db.transaction(async (trx: Knex.Transaction) => {
       let query = trx('org_vault_searches as s')
         .join('organizations as o', 'o.id', 's.org_id')
         .where('s.alerts_enabled', true)
-        .where(function (this: any) {
+        .where(function (this: Knex.QueryBuilder) {
           this.whereNull('s.last_evaluated_at').orWhereRaw(
             "s.last_evaluated_at <= NOW() - (s.alert_frequency_ms * interval '1 millisecond')",
           )
@@ -371,8 +381,8 @@ export const createDefaultJobHandlers = (
 
       if (payload.searchId) query = query.where('s.id', payload.searchId)
 
-      const searches = await query
-        .orderBy('s.last_evaluated_at', 'asc', 'nulls', 'first')
+      const searches: SavedSearchRow[] = await query
+        .orderBy('s.last_evaluated_at', 'asc', 'first')
         .limit(batchSize)
         .forUpdate('s')
         .skipLocked()
@@ -382,14 +392,14 @@ export const createDefaultJobHandlers = (
         return
       }
 
-      const orgIds = [...new Set(searches.map((search: any) => search.org_id as string))]
+      const orgIds = [...new Set(searches.map((search) => search.org_id))]
       const preferenceRows: Array<{ organization_id: string; category: string; enabled: boolean }> = await trx('org_notification_preferences')
         .whereIn('organization_id', orgIds)
         .where('channel', 'email')
         .whereIn('category', ['saved_search_match', ''])
         .select('organization_id', 'category', 'enabled')
 
-      for (const search of searches as any[]) {
+      for (const search of searches) {
         const ids = await runSavedSearch(search.org_id, search.query_definition)
         const hash = hashResultSet(ids)
         const previousHash = search.last_result_hash as string | null

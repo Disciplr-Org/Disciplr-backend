@@ -36,7 +36,7 @@ export const requireValidVaultId = (req: Request, res: Response, next: NextFunct
  * Resolves the authenticated actor principal. Disconnected wallet returns null.
  */
 export const resolveActorUserId = (req: Request): string | null =>
-  req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null
+  req.user?.userId ?? req.apiKeyAuth?.userId ?? null
 
 /**
  * Validates optional wallet and network headers.
@@ -99,7 +99,7 @@ transactionsRouter.get(
 
       // Validate filter inputs
       if (req.filters) {
-        if (req.filters.type && !ALLOWED_TRANSACTION_TYPES.includes(req.filters.type as any)) {
+        if (req.filters.type && (typeof req.filters.type !== 'string' || !(ALLOWED_TRANSACTION_TYPES as readonly string[]).includes(req.filters.type))) {
           res.status(400).json({ error: `Invalid transaction type filter: "${req.filters.type}"` })
           return
         }
@@ -347,7 +347,7 @@ transactionsRouter.get(
 
       // Validate filter inputs
       if (req.filters) {
-        if (req.filters.type && !ALLOWED_TRANSACTION_TYPES.includes(req.filters.type as any)) {
+        if (req.filters.type && (typeof req.filters.type !== 'string' || !(ALLOWED_TRANSACTION_TYPES as readonly string[]).includes(req.filters.type))) {
           res.status(400).json({ error: `Invalid transaction type filter: "${req.filters.type}"` })
           return
         }

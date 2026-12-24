@@ -10,6 +10,7 @@ export interface Milestone {
   createdAt: string
   /** ISO 8601 UTC timestamp after which check-in requires a grace window. */
   dueDate: string | null
+  approvalThreshold?: number
 }
 
 import {
@@ -373,7 +374,11 @@ export const createMilestoneWithThreshold = (
     verifiedBy: null,
     createdAt: new Date().toISOString(),
   }
-  milestonesTable.push(milestone as any)
+  milestonesTable.push({
+    ...milestone,
+    evidenceHash: null,
+    dueDate: null,
+  })
   return milestone
 }
 
@@ -389,7 +394,7 @@ export const getMilestoneByIdWithThreshold = (id: string): MilestoneWithThreshol
     vaultId: milestone.vaultId,
     description: milestone.description,
     verifierId: milestone.verifierId || null,
-    approvalThreshold: (milestone as any).approvalThreshold || 1,
+    approvalThreshold: milestone.approvalThreshold || 1,
     verified: milestone.verified,
     verifiedAt: milestone.verifiedAt,
     verifiedBy: milestone.verifiedBy,
@@ -411,7 +416,7 @@ export const getMilestonesByVaultIdWithThreshold = (
       vaultId: m.vaultId,
       description: m.description,
       verifierId: m.verifierId || null,
-      approvalThreshold: (m as any).approvalThreshold || 1,
+      approvalThreshold: m.approvalThreshold || 1,
       verified: m.verified,
       verifiedAt: m.verifiedAt,
       verifiedBy: m.verifiedBy,
@@ -493,7 +498,7 @@ export const allMilestonesMetThreshold = (
   if (vaultMilestones.length === 0) return false
 
   return vaultMilestones.every((m) => {
-    const threshold = (m as any).approvalThreshold || 1
+    const threshold = m.approvalThreshold || 1
     const approved = approvalCounts[m.id] || 0
     const rejected = rejectionCounts[m.id] || 0
     const n = totalVerifierCounts[m.id]

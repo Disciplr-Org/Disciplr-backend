@@ -114,11 +114,12 @@ export function withCorrelationId(
  * within the same millisecond. .substr() was also deprecated.
  */
 export function getOrGenerateCorrelationId(
-  req: any,
+  req: { headers: Record<string, string | string[] | undefined> },
 ): string {
-  return (
-    req.headers['x-correlation-id'] ||
-    req.headers['x-request-id'] ||
-    randomUUID()
-  )
+  const correlationHeader = req.headers['x-correlation-id']
+  const requestHeader = req.headers['x-request-id']
+  const id = Array.isArray(correlationHeader)
+    ? correlationHeader[0]
+    : correlationHeader ?? (Array.isArray(requestHeader) ? requestHeader[0] : requestHeader)
+  return id || randomUUID()
 }

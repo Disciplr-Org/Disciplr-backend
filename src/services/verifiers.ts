@@ -556,20 +556,48 @@ function mapStatusToUpdates(status: VerifierStatus): Record<string, unknown> {
   }
 }
 
-function mapVerifierRow(row: any): VerifierProfile {
+interface VerifierDbRow {
+  user_id: string
+  display_name?: string | null
+  metadata?: Record<string, unknown> | null
+  status: VerifierStatus
+  created_at: Date | string
+  approved_at?: Date | string | null
+  suspended_at?: Date | string | null
+  deactivated_at?: Date | string | null
+}
+
+function toIsoString(val: Date | string): string
+function toIsoString(val: Date | string | null | undefined): string | null | undefined
+function toIsoString(val: Date | string | null | undefined): string | null | undefined {
+  if (val instanceof Date) return val.toISOString()
+  return val
+}
+
+function mapVerifierRow(row: VerifierDbRow): VerifierProfile {
   return {
     userId: row.user_id,
     displayName: row.display_name ?? null,
     metadata: row.metadata ?? null,
     status: row.status,
-    createdAt: row.created_at?.toISOString?.() ?? row.created_at,
-    approvedAt: row.approved_at?.toISOString?.() ?? row.approved_at,
-    suspendedAt: row.suspended_at?.toISOString?.() ?? row.suspended_at,
-    deactivatedAt: row.deactivated_at?.toISOString?.() ?? row.deactivated_at,
+    createdAt: toIsoString(row.created_at),
+    approvedAt: toIsoString(row.approved_at),
+    suspendedAt: toIsoString(row.suspended_at),
+    deactivatedAt: toIsoString(row.deactivated_at),
   }
 }
 
-function mapVerificationRow(row: any): VerificationRecord {
+interface VerificationDbRow {
+  id: string
+  verifier_user_id: string
+  target_id: string
+  result: VerificationResult
+  evidence_hash?: string | null
+  disputed?: boolean | null
+  timestamp: Date | string
+}
+
+function mapVerificationRow(row: VerificationDbRow): VerificationRecord {
   return {
     id: row.id,
     verifierUserId: row.verifier_user_id,
@@ -577,7 +605,7 @@ function mapVerificationRow(row: any): VerificationRecord {
     result: row.result,
     evidenceHash: row.evidence_hash ?? null,
     disputed: !!row.disputed,
-    timestamp: row.timestamp?.toISOString?.() ?? row.timestamp,
+    timestamp: toIsoString(row.timestamp),
   }
 }
 
@@ -860,16 +888,25 @@ export const resetMilestoneApprovals = async (): Promise<void> => {
   await db('milestone_approvals').del()
 }
 
+interface MilestoneApprovalDbRow {
+  id: string
+  milestone_id: string
+  verifier_user_id: string
+  approval_status: unknown
+  created_at: Date | string
+  updated_at: Date | string
+}
+
 /**
  * Map database row to MilestoneApproval interface.
  */
-function mapMilestoneApprovalRow(row: any): MilestoneApproval {
+function mapMilestoneApprovalRow(row: MilestoneApprovalDbRow): MilestoneApproval {
   return {
     id: row.id,
     milestoneId: row.milestone_id,
     verifierUserId: row.verifier_user_id,
-    approvalStatus: row.approval_status,
-    createdAt: row.created_at?.toISOString?.() ?? row.created_at,
-    updatedAt: row.updated_at?.toISOString?.() ?? row.updated_at,
+    approvalStatus: row.approval_status as MilestoneApprovalStatus,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   }
 }

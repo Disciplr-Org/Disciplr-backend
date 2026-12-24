@@ -75,15 +75,15 @@ vaultsRouter.get(
     try {
       const actor = resolveVaultActor(req)
       const all = req.query.all === 'true'
-      let result = await listVaults({ actor, all })
+      let vaults = await listVaults({ actor, all })
 
-      if (req.filters && applyFilters) result = applyFilters(result as any, req.filters, ['status'])
-      if (req.sort && applySort) result = applySort(result as any, req.sort)
-      if (req.pagination && paginateArray) result = paginateArray(result as any, req.pagination) as any
+      if (req.filters && applyFilters) vaults = applyFilters(vaults, req.filters, ['status'])
+      if (req.sort && applySort) vaults = applySort(vaults, req.sort)
+      const result = req.pagination && paginateArray ? paginateArray(vaults, req.pagination) : vaults
 
       res.json(result)
-    } catch (error: any) {
-      res.status(500).json({ error: error.message })
+    } catch (error: unknown) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Internal server error' })
     }
   },
 )
@@ -307,13 +307,15 @@ vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Reques
   try {
     const updated = await updateVaultById(req.params.id, revision, req.body)
     res.json(updated)
-  } catch (err: any) {
-    if (err?.status === 409) {
-      res.status(409).json({ error: err.message ?? 'Vault update conflict' })
+  } catch (err: unknown) {
+    const status = err && typeof err === 'object' && 'status' in err ? (err as { status?: unknown }).status : undefined
+    const message = err instanceof Error ? err.message : undefined
+    if (status === 409) {
+      res.status(409).json({ error: message ?? 'Vault update conflict' })
       return
     }
-    if (err?.status === 400) {
-      res.status(400).json({ error: err.message })
+    if (status === 400) {
+      res.status(400).json({ error: message })
       return
     }
     res.status(500).json({ error: 'Failed to update vault' })
@@ -377,10 +379,11 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
           `Cannot cancel vault in status '${cancelResult.currentStatus}'. Only draft and active vaults can be cancelled.`
         ))
       }
+      return next(AppError.internal('Failed to cancel vault'))
     }
 
     // Success: vault was cancelled
-    const { vault } = cancelResult as { vault: any; previousStatus: string }
+    const { vault } = cancelResult
 
     // The cancellation event and audit entry were committed atomically by cancelVaultById.
 

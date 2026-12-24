@@ -9,8 +9,8 @@ import { VAULT_TRANSITIONS } from '../../shared/vaultMachine.mjs'
 type TerminalStatus = 'completed' | 'failed' | 'cancelled';
 
 // In-memory vault array for test compatibility (used by legacy transition functions)
-let memoryVaults: any[] = [];
-export const setTestVaults = (newVaults: any[]) => { memoryVaults = newVaults };
+let memoryVaults: Vault[] = [];
+export const setTestVaults = (newVaults: Vault[]) => { memoryVaults = newVaults };
 
 export interface Vault {
   id: string

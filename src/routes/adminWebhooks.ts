@@ -136,8 +136,8 @@ adminWebhooksRouter.post('/subscribers', async (req: Request, res: Response) => 
       active: subscriber.active,
       created_at: subscriber.createdAt,
     })
-  } catch (error: any) {
-    if (error?.message?.toLowerCase().includes('not permitted')) {
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message.toLowerCase().includes('not permitted')) {
       res.status(422).json({ error: error.message })
       return
     }

@@ -482,8 +482,13 @@ export const listEgressAllowlist = async (
 ): Promise<EgressAllowlistEntry[]> => {
   const rows = await db('org_webhook_egress_allowlists')
     .where({ organization_id: organizationId })
-    .orderBy('created_at', 'asc')
-  return rows.map((row: any) => ({
+    .orderBy('created_at', 'asc') as Array<{
+      id: string
+      organization_id: string
+      host: string
+      created_at: Date | string
+    }>
+  return rows.map((row) => ({
     id: row.id,
     organizationId: row.organization_id,
     host: row.host,
@@ -758,10 +763,10 @@ const deliverOnce = async (
             resolved = await resolvePublicTarget(subscriber.url, {
               allowPrivate: isPrivateOverrideEnabled(),
             })
-          } catch (err: any) {
+          } catch (err: unknown) {
             if (err instanceof EgressBlockedError) throw err
             throw new Error(
-              `Egress resolution failed for ${subscriber.url}: ${err?.message ?? err}`,
+              `Egress resolution failed for ${subscriber.url}: ${err instanceof Error ? err.message : String(err)}`,
             )
           }
       }
@@ -851,9 +856,10 @@ export const dispatchWebhookEvent = async (
         target = await resolvePublicTarget(subscriber.url, {
           allowPrivate: isPrivateOverrideEnabled(),
         })
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const errMessage = err instanceof Error ? err.message : undefined
         const reason = `egress_blocked: ${
-          err instanceof EgressBlockedError ? err.message : err?.message ?? 'blocked egress target'
+          err instanceof EgressBlockedError ? err.message : errMessage ?? 'blocked egress target'
         }`
         await deadLetter(subscriber.id, payload, reason, 0)
         return { subscriberId: subscriber.id, url: subscriber.url, success: false, error: reason, attempts: 0 }
@@ -921,12 +927,12 @@ export const dispatchWebhookEvent = async (
           success: true,
           attempts,
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (isHalfOpenProbe) {
           inFlightProbes.delete(subscriber.id)
         }
         await recordBreakerFailure(subscriber.id, config)
-        const reason = err?.message ?? 'Delivery failed'
+        const reason = err instanceof Error ? err.message : 'Delivery failed'
         await deadLetter(subscriber.id, payload, reason, attempts)
         return {
           subscriberId: subscriber.id,
@@ -955,8 +961,8 @@ export const deadLetter = async (
       last_error: lastError,
       attempts,
     })
-  } catch (err: any) {
-    console.error(`[Webhooks] failed to persist dead letter:`, err?.message)
+  } catch (err: unknown) {
+    console.error(`[Webhooks] failed to persist dead letter:`, err instanceof Error ? err.message : err)
   }
 }
 
@@ -980,8 +986,8 @@ const persistDeliveryAttempt = async (
       attempt_number: attemptNumber,
       error: error ?? null,
     })
-  } catch (err: any) {
-    console.error(`[Webhooks] failed to persist delivery attempt:`, err?.message)
+  } catch (err: unknown) {
+    console.error(`[Webhooks] failed to persist delivery attempt:`, err instanceof Error ? err.message : err)
   }
 }
 
@@ -1007,8 +1013,8 @@ export const replayDeadLetter = async (
     await deliverOnce(subscriber, row.payload)
     await db('webhook_dead_letters').where({ id }).update({ replayed_at: new Date().toISOString() })
     return { replayed: true, subscriberId: subscriber.id }
-  } catch (err: any) {
-    return { replayed: false, error: err?.message ?? 'Delivery failed' }
+  } catch (err: unknown) {
+    return { replayed: false, error: err instanceof Error ? err.message : 'Delivery failed' }
   }
 }
 
@@ -1118,9 +1124,9 @@ export const replayWindow = async (
       await deliverOnce(subscriber, dl.payload)
       await db('webhook_dead_letters').where({ id: dl.id }).update({ replayed_at: new Date().toISOString() })
       successCount++
-    } catch (err: any) {
+    } catch (err: unknown) {
       failureCount++
-      errors.push({ eventId: dl.event_id, error: err?.message ?? 'Delivery failed' })
+      errors.push({ eventId: dl.event_id, error: err instanceof Error ? err.message : 'Delivery failed' })
     }
   }
 

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 interface CacheEntry {
   version: string;
-  data: any;
+  data: unknown;
   expiresAt: number;
   swrExpiresAt: number;
 }
@@ -16,7 +16,7 @@ class InMemoryLRUCache {
     this.maxSize = maxSize;
   }
 
-  async get(key: string): Promise<any | null> {
+  async get(key: string): Promise<unknown | null> {
     const entry = this.cache.get(key);
     if (!entry) return null;
 
@@ -36,7 +36,7 @@ class InMemoryLRUCache {
     return entry.data;
   }
 
-  async getStale(key: string, swrWindowMs: number): Promise<{ data: any; stale: boolean } | null> {
+  async getStale(key: string, swrWindowMs: number): Promise<{ data: unknown; stale: boolean } | null> {
     const entry = this.cache.get(key);
     if (!entry) return null;
 
@@ -56,7 +56,7 @@ class InMemoryLRUCache {
     return { data: entry.data, stale: now > entry.expiresAt };
   }
 
-  async set(key: string, data: any, expiresAt: number, swrExpiresAt?: number): Promise<void> {
+  async set(key: string, data: unknown, expiresAt: number, swrExpiresAt?: number): Promise<void> {
     if (this.cache.has(key)) {
       this.cache.delete(key);
     } else if (this.cache.size >= this.maxSize) {
@@ -109,7 +109,7 @@ let initialized = false;
 let redisClient: Redis | null = null;
 let memoryCache: InMemoryLRUCache | null = null;
 
-const inFlightPromises = new Map<string, Promise<any>>();
+const inFlightPromises = new Map<string, Promise<unknown>>();
 const backgroundRefreshes = new Set<string>();
 
 const DEL_SCRIPT = `
@@ -168,7 +168,7 @@ async function pollForValue<T>(
 
 async function tryAcquireLock(rClient: Redis, lockKey: string, lockValue: string): Promise<boolean> {
   try {
-    const result = await (rClient as any).set(lockKey, lockValue, 'NX', 'PX', LOCK_TTL_MS);
+    const result = await rClient.set(lockKey, lockValue, 'PX', LOCK_TTL_MS, 'NX');
     return result === 'OK';
   } catch {
     return false;
@@ -185,7 +185,7 @@ function refreshInMemory(
   cacheKey: string,
   ttlSeconds: number,
   swrSeconds: number,
-  loader: () => Promise<any>,
+  loader: () => Promise<unknown>,
   mc: InMemoryLRUCache,
 ): void {
   if (backgroundRefreshes.has(cacheKey)) return;
@@ -207,7 +207,7 @@ function refreshRedis(
   cacheKey: string,
   ttlSeconds: number,
   swrSeconds: number,
-  loader: () => Promise<any>,
+  loader: () => Promise<unknown>,
   rClient: Redis,
 ): void {
   if (backgroundRefreshes.has(cacheKey)) return;
