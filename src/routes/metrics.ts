@@ -15,11 +15,14 @@ const jobQueueDepthGauge = new client.Gauge({
   registers: [register],
 });
 
-const jobFailedGauge = new client.Gauge({
+const jobFailedCounter = new client.Counter({
   name: 'disciplr_job_failed_total',
   help: 'Total number of failed jobs',
   registers: [register],
 });
+
+let lastJobSystem: BackgroundJobSystem | undefined;
+let lastFailedJobsCount = 0;
 
 const dbAvailableGauge = new client.Gauge({
   name: 'disciplr_db_available_connections',
@@ -93,12 +96,22 @@ const router = express.Router();
 
 router.get('/', async (_req: Request, res: Response) => {
   // Update gauges on each scrape
-  // Job system metrics – we need an instance; assume a singleton is attached to app locals
+  // Job system metrics – attached to app.locals in bootstrapApp
   const jobSystem: BackgroundJobSystem | undefined = (res.app?.locals?.jobSystem as BackgroundJobSystem) ?? undefined;
   if (jobSystem) {
+    if (jobSystem !== lastJobSystem) {
+      lastJobSystem = jobSystem;
+      lastFailedJobsCount = 0;
+    }
     const metrics = jobSystem.getMetrics();
     jobQueueDepthGauge.set(metrics.queueDepth);
-    jobFailedGauge.set(metrics.totals.failed);
+    const failedTotal = metrics.totals.failed;
+    if (failedTotal > lastFailedJobsCount) {
+      jobFailedCounter.inc(failedTotal - lastFailedJobsCount);
+      lastFailedJobsCount = failedTotal;
+    } else if (failedTotal < lastFailedJobsCount) {
+      lastFailedJobsCount = failedTotal;
+    }
   }
 
   // DB pool metrics
