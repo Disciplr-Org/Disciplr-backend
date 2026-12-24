@@ -69,14 +69,16 @@ export const LATEST_SCHEMA_VERSION = 2
 export const DEFAULT_SCHEMA_VERSION = 1
 export const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2])
 
-export interface WebhookDeliveryPayload {
-  /** Originating event id in {txHash}:{eventIndex} format */
+export type WebhookDeliveryPayload = {
+  /** Stable originating event identifier; off-chain lifecycle events use UUIDs. */
   eventId: string
   eventType: string
-  timestamp: string
   data: Record<string, unknown>
   organizationId: string
-}
+} & (
+  | { occurredAt: string; timestamp?: string }
+  | { timestamp: string; occurredAt?: string }
+)
 
 export interface WebhookDeliveryResult {
   subscriberId: string
@@ -149,7 +151,7 @@ export const buildVersionedPayload = (
       return JSON.stringify({
         eventId: payload.eventId,
         eventType: payload.eventType,
-        timestamp: payload.timestamp,
+        timestamp: payload.occurredAt ?? payload.timestamp!,
         data: maskedData,
         organizationId: payload.organizationId,
         schema_version: 1,
@@ -175,6 +177,11 @@ export const VAULT_LIFECYCLE_EVENTS = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
 ])
 
 /** All event types the system can produce. Used to validate subscriber event-type filters. */
@@ -183,6 +190,12 @@ export const KNOWN_EVENT_TYPES = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
+  'milestone.approved',
   'milestone_created',
   'milestone_validated',
   'settlement_summary',
@@ -606,6 +619,46 @@ export const upsertSubscriber = async (
   return repo.upsert({ organizationId, url, secret, events })
 }
 
+export interface UpdateSubscriberPatch {
+  url?: string
+  events?: string[]
+  active?: boolean
+}
+
+export const updateSubscriber = async (
+  organizationId: string,
+  id: string,
+  patch: UpdateSubscriberPatch,
+): Promise<WebhookSubscriber | null> => {
+  if (patch.url !== undefined) {
+    const check = await isUrlAllowedForOrg(organizationId, patch.url)
+    if (!check.allowed) {
+      throw new Error(check.reason ?? `Webhook URL not permitted: ${patch.url}`)
+    }
+  }
+
+  if (patch.events !== undefined) {
+    const unknownEvent = patch.events.find((e) => !KNOWN_EVENT_TYPES.has(e))
+    if (unknownEvent) {
+      throw new Error(
+        `Unknown event type: "${unknownEvent}". ` +
+        `Known types: ${[...KNOWN_EVENT_TYPES].join(', ')}`,
+      )
+    }
+  }
+
+  const updated = await repo.update(id, organizationId, patch)
+  if (!updated) return null
+
+  if (patch.url !== undefined) {
+    breakerCache.delete(id)
+    inFlightProbes.delete(id)
+    await repo.removeBreakerState(id).catch(() => {})
+  }
+
+  return updated
+}
+
 /**
  * Rotates the signing secret for a subscriber.
  *
@@ -721,7 +774,7 @@ const deliverOnce = async (
             'x-disciplr-signature': signature,
             'x-disciplr-event': payload.eventType,
             'x-disciplr-event-id': payload.eventId,
-            'x-disciplr-delivery-timestamp': payload.timestamp,
+            'x-disciplr-delivery-timestamp': payload.occurredAt ?? payload.timestamp!,
           },
           body,
           timeoutMs,

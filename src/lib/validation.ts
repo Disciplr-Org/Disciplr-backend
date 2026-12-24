@@ -29,10 +29,9 @@ export const webauthnAssertSchema = z.object({
         .min(16, 'credentialId is too short.')
         .max(1024, 'credentialId is too long.')
         .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.'),
-    publicKey: z
-        .string()
-        .min(1, 'publicKey is required.')
-        .max(8192, 'publicKey is too long.'),
+    clientDataJSON: z.string().min(1, 'clientDataJSON is required.').max(8192, 'clientDataJSON is too long.'),
+    authenticatorData: z.string().min(1, 'authenticatorData is required.').max(8192, 'authenticatorData is too long.'),
+    signature: z.string().min(1, 'signature is required.').max(8192, 'signature is too long.'),
 })
 
 export const userRoleUpdateSchema = z.object({
@@ -115,8 +114,16 @@ export const oracleCallPayloadSchema = z.object({
 
 export const analyticsRecomputePayloadSchema = z.object({
   scope: z.enum(['global', 'vault', 'user']),
-  entityId: z.string().optional(),
+  entityId: z.string().trim().optional(),
   reason: z.string().optional(),
+}).superRefine((payload, ctx) => {
+  if (payload.scope === 'vault' && !payload.entityId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['entityId'],
+      message: 'entityId is required for vault scope',
+    })
+  }
 })
 
 export const analyticsReportGeneratePayloadSchema = z.object({

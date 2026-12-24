@@ -1,7 +1,7 @@
 import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { getStore as defaultGetStore, StoreConflictError } from '../apilib/store.mjs'
 import { checkReadiness, isDatabaseUnavailable } from '../apilib/store-bootstrap.mjs'
 import { OPENAPI } from '../apilib/openapi.mjs'

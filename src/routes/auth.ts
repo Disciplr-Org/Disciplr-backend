@@ -46,10 +46,6 @@ const credentialIdSchema = z
   .max(1024, 'credentialId is too long.')
   .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.')
 
-  credentialId: credentialIdSchema,
-  clientDataJSON: z.string().min(1, 'clientDataJSON is required.').max(8192, 'clientDataJSON is too long.'),
-  authenticatorData: z.string().min(1, 'authenticatorData is required.').max(8192, 'authenticatorData is too long.'),
-  signature: z.string().min(1, 'signature is required.').max(8192, 'signature is too long.'),
 const webauthnRegisterSchema = z.object({
   nonce: z.string().min(1, 'nonce is required.').max(256, 'nonce is too long.'),
   credentialId: credentialIdSchema.optional(),
