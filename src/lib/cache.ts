@@ -104,7 +104,6 @@ const CACHE_VERSION = 'v1';
 const LOCK_PREFIX = 'lock:';
 const LOCK_TTL_MS = 10000;
 const POLL_INTERVAL_MS = 50;
-const POLL_MAX_ATTEMPTS = 60;
 
 let initialized = false;
 let redisClient: Redis | null = null;
@@ -124,7 +123,7 @@ const DEL_SCRIPT = `
 function getCacheProvider() {
   if (!initialized) {
     const redisUrl = process.env.REDIS_URL;
-    if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
+    if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('redisses://'))) {
       redisClient = new Redis(redisUrl, {
         maxRetriesPerRequest: 3,
       });
@@ -169,7 +168,7 @@ async function pollForValue<T>(
 
 async function tryAcquireLock(rClient: Redis, lockKey: string, lockValue: string): Promise<boolean> {
   try {
-    const result = await rClient.set(lockKey, lockValue, 'NX', 'PX', LOCK_TTL_MS);
+    const result = await (rClient as any).set(lockKey, lockValue, 'NX', 'PX', LOCK_TTL_MS);
     return result === 'OK';
   } catch {
     return false;

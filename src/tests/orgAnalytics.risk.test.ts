@@ -1,11 +1,41 @@
+// Register ESM mocks before dynamically importing the router.
+import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import type { NextFunction, Request, Response } from 'express'
+import type { OrgRiskAnalyticsVault } from '../services/analytics.service.js'
+
+const mockListOrgVaultsForRiskAnalytics = jest.fn<
+  (orgId: string) => Promise<OrgRiskAnalyticsVault[]>
+>()
+
+const allowOrgAccess = (
+  _req: Request,
+  _res: Response,
+  next: NextFunction,
+) => next()
+
+jest.unstable_mockModule('../middleware/orgAuth.js', () => ({
+  requireOrgAccess: () => allowOrgAccess,
+  requireOrgRole: () => allowOrgAccess,
+}))
+
+jest.unstable_mockModule('../middleware/rateLimiter.js', () => ({
+  orgAnalyticsRateLimiter: (
+    _req: Request,
+    _res: Response,
+    next: NextFunction,
+  ) => next(),
+}))
+
+jest.unstable_mockModule('../services/orgAnalytics.js', () => ({
+  getOrgAnalytics: jest.fn(),
+  listOrgVaultsForRiskAnalytics: mockListOrgVaultsForRiskAnalytics,
+}))
+
 import express from 'express'
 import request from 'supertest'
 import jwt from 'jsonwebtoken'
-import { beforeEach, afterEach, describe, expect, it } from '@jest/globals'
-import { orgAnalyticsRouter } from '../routes/orgAnalytics.js'
-import { setVaults } from '../routes/vaults.js'
-import { setOrganizations, setOrgMembers } from '../models/organizations.js'
-import { UserRole } from '../types/user.js'
+
+const { orgAnalyticsRouter } = await import('../routes/orgAnalytics.js')
 
 const ORG_ID = 'org-1'
 const OTHER_ORG_ID = 'org-2'
@@ -15,40 +45,17 @@ app.use(express.json())
 app.use('/api/orgs', orgAnalyticsRouter)
 
 function authHeader(userId: string) {
-  const token = jwt.sign({ userId, role: UserRole.ADMIN }, process.env.JWT_SECRET ?? 'change-me-in-production')
+  const token = jwt.sign({ userId, role: 'ADMIN' }, process.env.JWT_SECRET ?? 'change-me-in-production')
   return `Bearer ${token}`
-}
-
-function seedVaults(vaults: Array<any>) {
-  setOrganizations([
-    { id: ORG_ID, name: 'Test Org', createdAt: '2025-01-01T00:00:00Z' },
-    { id: OTHER_ORG_ID, name: 'Other Org', createdAt: '2025-01-01T00:00:00Z' },
-  ])
-
-  setOrgMembers([
-    { orgId: ORG_ID, userId: 'alice', role: 'owner' },
-    { orgId: OTHER_ORG_ID, userId: 'alice', role: 'owner' },
-  ])
-
-  setVaults(vaults)
 }
 
 describe('GET /api/orgs/:orgId/analytics/risk', () => {
   beforeEach(() => {
-    setVaults([])
-    setOrganizations([])
-    setOrgMembers([])
-  })
-
-  afterEach(() => {
-    setVaults([])
-    setOrganizations([])
-    setOrgMembers([])
+    mockListOrgVaultsForRiskAnalytics.mockReset()
+    mockListOrgVaultsForRiskAnalytics.mockResolvedValue([])
   })
 
   it('returns zeroed metrics when there are no vaults in the org', async () => {
-    seedVaults([])
-
     const res = await request(app)
       .get(`/api/orgs/${ORG_ID}/analytics/risk`)
       .set('Authorization', authHeader('alice'))
@@ -65,72 +72,36 @@ describe('GET /api/orgs/:orgId/analytics/risk', () => {
   })
 
   it('excludes in-flight vaults from the slash-rate denominator and uses net staked amounts', async () => {
-    seedVaults([
+    mockListOrgVaultsForRiskAnalytics.mockResolvedValue([
       {
-        id: 'v1',
-        creator: 'alice',
-        amount: '1000',
+        id: 'active-vault',
+        orgId: ORG_ID,
         status: 'active',
-        startTimestamp: '2025-01-01T00:00:00Z',
-        endTimestamp: '2025-02-01T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-01-01T00:00:00Z',
-        stakedAmount: '500',
-        orgId: ORG_ID,
+        amount: '100',
+        netStakedAmount: '80',
       },
       {
-        id: 'v2',
-        creator: 'alice',
-        amount: '4000',
+        id: 'pending-vault',
+        orgId: ORG_ID,
+        status: 'pending',
+        amount: '50',
+      },
+      {
+        id: 'completed-vault',
+        orgId: ORG_ID,
         status: 'completed',
-        startTimestamp: '2025-01-01T00:00:00Z',
-        endTimestamp: '2025-02-01T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-01-01T00:00:00Z',
-        stakedAmount: '4000',
-        orgId: ORG_ID,
       },
       {
-        id: 'v3',
-        creator: 'alice',
-        amount: '2000',
-        status: 'failed',
-        startTimestamp: '2025-01-01T00:00:00Z',
-        endTimestamp: '2025-02-01T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-01-02T00:00:00Z',
-        stakedAmount: '2000',
+        id: 'slashed-vault',
         orgId: ORG_ID,
+        status: 'failed',
         resolution: 'slash_on_miss',
       },
       {
-        id: 'v4',
-        creator: 'alice',
-        amount: '100',
-        status: 'active',
-        startTimestamp: '2025-02-01T00:00:00Z',
-        endTimestamp: '2025-03-01T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-02-01T00:00:00Z',
-        stakedAmount: '100',
-        orgId: ORG_ID,
-      },
-      {
-        id: 'v5',
-        creator: 'alice',
-        amount: '6000',
-        status: 'failed',
-        startTimestamp: '2025-01-01T00:00:00Z',
-        endTimestamp: '2025-02-01T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-01-03T00:00:00Z',
-        stakedAmount: '6000',
+        id: 'other-org-vault',
         orgId: OTHER_ORG_ID,
+        status: 'failed',
+        resolution: 'slash',
       },
     ])
 
@@ -139,12 +110,13 @@ describe('GET /api/orgs/:orgId/analytics/risk', () => {
       .set('Authorization', authHeader('alice'))
 
     expect(res.status).toBe(200)
-    expect(res.body.analytics).toMatchObject({
-      activeVaults: 2,
-      capitalAtRisk: '600',
+    expect(res.body.analytics).toBeDefined()
+    expect(res.body.analytics).toEqual({
+      activeVaults: 1,
+      capitalAtRisk: '80',
       resolvedVaults: 2,
-      slashedVaults: 1,
       slashRate: 0.5,
+      slashedVaults: 1,
       totalVaults: 4,
     })
   })
@@ -153,42 +125,40 @@ describe('GET /api/orgs/:orgId/analytics/risk', () => {
     const start = '2025-02-01T00:00:00.000Z'
     const end = '2025-02-01T23:59:59.999Z'
 
-    seedVaults([
+    mockListOrgVaultsForRiskAnalytics.mockResolvedValue([
       {
-        id: 'v1',
-        creator: 'alice',
-        amount: '1000',
+        id: 'at-start',
+        orgId: ORG_ID,
         status: 'completed',
-        startTimestamp: '2025-02-01T00:00:00Z',
-        endTimestamp: '2025-02-02T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
         createdAt: start,
-        orgId: ORG_ID,
       },
       {
-        id: 'v2',
-        creator: 'alice',
-        amount: '2000',
+        id: 'at-end',
+        orgId: ORG_ID,
         status: 'failed',
-        startTimestamp: '2025-02-01T23:59:59Z',
-        endTimestamp: '2025-02-02T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
+        resolution: 'slashed',
         createdAt: end,
-        orgId: ORG_ID,
       },
       {
-        id: 'v3',
-        creator: 'alice',
-        amount: '3000',
-        status: 'completed',
-        startTimestamp: '2025-02-02T00:00:00Z',
-        endTimestamp: '2025-02-03T00:00:00Z',
-        successDestination: 'success',
-        failureDestination: 'failure',
-        createdAt: '2025-02-02T00:00:00Z',
+        id: 'before-range',
         orgId: ORG_ID,
+        status: 'active',
+        amount: '10',
+        createdAt: '2025-01-31T23:59:59.999Z',
+      },
+      {
+        id: 'after-range',
+        orgId: ORG_ID,
+        status: 'active',
+        amount: '20',
+        createdAt: '2025-02-02T00:00:00.000Z',
+      },
+      {
+        id: 'other-org-at-boundary',
+        orgId: OTHER_ORG_ID,
+        status: 'failed',
+        resolution: 'slashed',
+        createdAt: start,
       },
     ])
 
@@ -198,11 +168,15 @@ describe('GET /api/orgs/:orgId/analytics/risk', () => {
       .set('Authorization', authHeader('alice'))
 
     expect(res.status).toBe(200)
-    expect(res.body.analytics).toMatchObject({
-      resolvedVaults: 2,
-      totalVaults: 2,
-      slashRate: 0.5,
+    expect(res.body.analytics).toBeDefined()
+    expect(res.body.range).toEqual({ startDate: start, endDate: end })
+    expect(res.body.analytics).toEqual({
+      activeVaults: 0,
       capitalAtRisk: '0',
+      resolvedVaults: 2,
+      slashRate: 0.5,
+      slashedVaults: 1,
+      totalVaults: 2,
     })
   })
 })

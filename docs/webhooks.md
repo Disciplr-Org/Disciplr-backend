@@ -146,9 +146,17 @@ should paginate by narrowing the time range.
 Each replay writes an audit log entry with action `webhook.window_replay`,
 including `startTime`, `endTime`, `count`, `successCount`, and `failureCount`.
 
+### Vault Event Replay (Admin)
+
+`POST /api/admin/vaults/:id/replay-events` replays outbox events for a specific vault
+via `replayForVault`, querying `vault_outbox` by `payload->'data'->>'vaultId'` ordered
+by `created_at`. This lookup is backed by the composite expression index
+`idx_vault_outbox_vault_id_created_at` on `((payload->'data'->>'vaultId'), created_at)`
+to avoid sequential scans as the outbox grows.
+
 ---
 
-When a delivery permanently fails (exhausts retries) or is short-circuited by an open breaker, the failed delivery is persisted to the `webhook_dead_letters` table for later inspection and replay.
+When a delivery permanently fails (exhausts retries) or is short-circuited by an open breaker, the failed delivery is persisted to the `webhook_dead_letters` table for later inspection and replay. For operational remediation, triage, and replay runbooks, refer to [Runbook: Replaying Webhook Dead Letters](runbooks/webhook-dead-letters.md).
 
 ### Schema
 
@@ -262,6 +270,56 @@ Returns aggregated delivery analytics for a single subscriber over a configurabl
 | 401 | Missing or invalid Bearer token |
 | 403 | Authenticated user is not an admin |
 | 404 | Subscriber ID not found |
+
+### Org API — Recent Delivery Attempts
+
+#### GET `/api/webhooks/:id/deliveries`
+
+Returns recent delivery attempts for one of the caller's organization's webhook subscriptions, newest first. Requires `orgId` and the same org access as `GET /api/webhooks/:id`; a subscriber owned by another organization returns **404**.
+
+**Query params:**
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `limit` | `25` | Page size, integer 1–100 |
+| `cursor` | — | Opaque `nextCursor` from the previous page |
+| `success` | — | Filter by delivery outcome: `true` or `false` |
+| `eventType` | — | Exact event type filter |
+
+Pagination is keyset-based on `(attempted_at DESC, id DESC)` and uses the existing `idx_webhook_attempts_subscriber_time` index.
+
+**Response (200):**
+```json
+{
+  "deliveries": [
+    {
+      "id": "8f2c...",
+      "eventId": "txhash:0",
+      "eventType": "vault_created",
+      "statusCode": 500,
+      "success": false,
+      "latencyMs": 412,
+      "error": "POST https://[REDACTED]@host/hook?token=[REDACTED] failed",
+      "attemptNumber": 3,
+      "attemptedAt": "2026-12-19T08:47:55.000Z"
+    }
+  ],
+  "nextCursor": "MjAyNi0xMi0xOVQwODo0Nzo1NS4wMDBafDhmMmM..."
+}
+```
+
+- `nextCursor` is `null` on the last page.
+- `error` is redacted (URL credentials and token-like query parameters are masked) and capped at 500 characters.
+- Only the attempt `id` is exposed; internal subscriber/organization ids are omitted.
+
+**Error responses:**
+
+| Status | Condition |
+|--------|-----------|
+| 400 | Missing `orgId`, malformed `:id`, invalid cursor, or invalid `limit`/`success`/`eventType` |
+| 401 | Missing or invalid Bearer token |
+| 403 | Caller is not authorized for the organization |
+| 404 | Subscriber not found in the caller's organization |
 
 ## Test-Ping Endpoint
 

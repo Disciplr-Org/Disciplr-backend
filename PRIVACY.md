@@ -18,6 +18,21 @@ Users have the right to export their data. This is supported via the following A
 
 - `GET /api/privacy/export?creator=<USER_ID>`
 
+The export bundles the following personal data sections:
+
+| Export section          | Source table / model                                      | Notes                                                        |
+| ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
+| `vaults`                | `vaults` (Prisma `Vault`)                                 | Vaults created by the user; includes only `creator.id`       |
+| `notifications`         | `notifications` (Prisma `Notification`)                   | Notifications addressed to the user                          |
+| `notificationPreferences` | `user_notification_preferences` and `org_notification_preferences` | User quiet-hours/timezone prefs plus org notification prefs for the user's organizations |
+| `memberships`           | `memberships`                                             | Organization/team memberships for the user                   |
+| `invitations`           | `org_invitations`                                         | Invitations addressed to the user's email (never `token_hash`) |
+| `apiKeys`               | `api_keys`                                                | Key metadata only (`id`, `label`, `scopes`, timestamps); never key hashes |
+| `sessions`              | `sessions`                                                | `createdAt`, `expiresAt`, `revokedAt`; never `jti`           |
+| `auditEvents`           | `audit_logs`                                              | Audit-log entries where `actor_user_id` is the user          |
+
+Each section is capped at 1,000 rows. When any section exceeds the cap, the response includes `truncated: true` (and `data.truncatedSections` lists the affected sections) so callers can use the asynchronous export job for the full dataset.
+
 ## Data Erasure (Right to be Forgotten)
 
 Users have the right to delete their personal data. This is supported via the following API:

@@ -5,7 +5,8 @@ import {
   EventType, 
   VaultEventPayload, 
   MilestoneEventPayload, 
-  ValidationEventPayload 
+  ValidationEventPayload,
+  DeadlineExtendedEventPayload
 } from '../types/horizonSync.js'
 
 type DecodedPayload = Record<string, unknown>
@@ -85,6 +86,9 @@ function decodeScValRecord(xdrData: string, context: string): DecodedPayload | n
 
 // UUID v4 (and general UUID) regex used to validate backend-generated vault ids
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** Largest u64 unix-seconds value that still maps to a valid Date (year 9999). */
+const MAX_UNIX_SECONDS = 253402300799
 
 function isValidVaultId(id: string): boolean {
   return UUID_REGEX.test(id)
@@ -435,16 +439,139 @@ function parseValidationPayload(xdrData: string): ValidationEventPayload | null 
 }
 
 /**
+ * Reads a contract u64 unix-seconds value (or an ISO date string from a 
+ * fixture) as a Date. Values that cannot be represented as a real Date are 
+ * rejected with undefined so the payload validator reports a parse error.
+ */
+function readUnixSecondsField(value: unknown): Date | undefined {
+  if (value == null) return undefined
+
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value
+  }
+
+  // Soroban u64 values decode to bigint; fixtures may use a plain number.
+  if (typeof value === 'bigint' || typeof value === 'number') {
+    const seconds = Number(value)
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_UNIX_SECONDS) return undefined
+    return new Date(seconds * 1000)
+  }
+
+  if (typeof value === 'string') {
+    // ISO date strings are used by fixtures and by the JSON fallback path.
+    if (!/^\d+$/.test(value)) {
+      const parsed = new Date(value)
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed
+    }
+    const seconds = Number(value)
+    if (!Number.isFinite(seconds) || seconds > MAX_UNIX_SECONDS) return undefined
+    return new Date(seconds * 1000)
+  }
+
+  return undefined
+}
+
+/**
+ * Validates a deadline_extended event payload.
+ * 
+ * @param payload - The payload decoded from the contract event
+ * @returns Error message if validation fails, null if valid
+ */
+function validateDeadlineExtendedPayload(payload: DeadlineExtendedEventPayload): string | null {
+  if (!payload.vaultId || typeof payload.vaultId !== 'string') {
+    return 'Missing or invalid vaultId field'
+  }
+  if (!isValidVaultId(payload.vaultId)) {
+    return 'vaultId must be a valid UUID'
+  }
+  if (!(payload.oldEndTimestamp instanceof Date) || Number.isNaN(payload.oldEndTimestamp.getTime())) {
+    return 'Missing or invalid oldEndTimestamp field'
+  }
+  if (!(payload.newEndTimestamp instanceof Date) || Number.isNaN(payload.newEndTimestamp.getTime())) {
+    return 'Missing or invalid newEndTimestamp field'
+  }
+  if (payload.newEndTimestamp.getTime() <= payload.oldEndTimestamp.getTime()) {
+    return 'newEndTimestamp must be later than oldEndTimestamp'
+  }
+  return null
+}
+
+/**
+ * Parses a deadline_extended event payload. The contract emits the data as the
+ * `(old_end, new_end_timestamp)` tuple of u64 values and carries the vault id
+ * in the second topic element, so both inputs are needed here.
+ * 
+ * @param xdrData - Base64 encoded XDR data
+ * @param topics - Raw event topics (topic[1] is the vault id)
+ * @returns DeadlineExtendedEventPayload or null if parsing fails
+ */
+function parseDeadlineExtendedPayload(
+  xdrData: string,
+  topics: string[]
+): DeadlineExtendedEventPayload | null {
+  const decoded = decodePayloadRecord(xdrData)
+
+  let nativeVal: unknown = decoded
+  if (!nativeVal) {
+    try {
+      nativeVal = scValToNative(xdr.ScVal.fromXdr(xdrData, 'base64'))
+    } catch (error) {
+      console.error('Error parsing deadline_extended payload XDR:', error)
+      return null
+    }
+  }
+
+  let vaultId: string | undefined
+  let oldRaw: unknown
+  let newRaw: unknown
+
+  if (Array.isArray(nativeVal)) {
+    // On-chain tuple: (old_end, new_end_timestamp).
+    oldRaw = nativeVal[0]
+    newRaw = nativeVal[1]
+  } else if (nativeVal && typeof nativeVal === 'object') {
+    // JSON fallback (fixtures and pre-decoded payloads).
+    const record = nativeVal as DecodedPayload
+    vaultId = readStringField(record, 'vaultId') ?? readStringField(record, 'vault_id')
+    oldRaw = record.oldEndTimestamp ?? record.old_end_timestamp ?? record.oldEnd ?? record.old_end
+    newRaw = record.newEndTimestamp ?? record.new_end_timestamp ?? record.newEnd ?? record.new_end
+  } else {
+    return null
+  }
+
+  // The contract publishes (Symbol("deadline_extended"), vault_id).
+  if (!vaultId && typeof topics[1] === 'string') {
+    vaultId = topics[1]
+  }
+
+  const payload: DeadlineExtendedEventPayload = {
+    vaultId: vaultId as string,
+    oldEndTimestamp: readUnixSecondsField(oldRaw) as Date,
+    newEndTimestamp: readUnixSecondsField(newRaw) as Date
+  }
+
+  const error = validateDeadlineExtendedPayload(payload)
+  if (error) {
+    console.error(`Deadline extended validation error: ${error}`)
+    return null
+  }
+
+  return payload
+}
+
+/**
  * Routes event to appropriate payload parser based on event type
  * 
  * @param eventType - The type of event
  * @param xdrData - Base64 encoded XDR data
+ * @param topics - Raw event topics (used by topic-carried payload fields)
  * @returns Parsed payload or null if parsing fails
  */
 function routeToPayloadParser(
   eventType: EventType,
-  xdrData: string
-): VaultEventPayload | MilestoneEventPayload | ValidationEventPayload | null {
+  xdrData: string,
+  topics: string[] = []
+): VaultEventPayload | MilestoneEventPayload | ValidationEventPayload | DeadlineExtendedEventPayload | null {
   switch (eventType) {
     case 'vault_created':
     case 'vault_completed':
@@ -457,6 +584,9 @@ function routeToPayloadParser(
     
     case 'milestone_validated':
       return parseValidationPayload(xdrData)
+
+    case 'deadline_extended':
+      return parseDeadlineExtendedPayload(xdrData, topics)
     
     default:
       return null
@@ -473,17 +603,17 @@ function routeToPayloadParser(
  * `scValToNative` they become plain JavaScript strings, so the mapping below
  * works transparently for both on-chain and off-chain consumers.
  *
- * Short topics (? 9 chars) use `symbol_short!` on the Rust side; longer
+ * Short topics (9 chars or fewer) use `symbol_short!` on the Rust side; longer
  * topics use `Symbol::new`.  The decoded string value is identical either way.
  *
- * Contract ? parser topic mapping
- * ?????????????????????????????????????????????????????????????????????????????
+ * Contract to parser topic mapping
+ * -------------------------------------------------------------------------
  * On-chain Symbol topic       Parser EventType (or handled inline)
- * ?????????????????????????????????????????????????????????????????????????????
+ * -------------------------------------------------------------------------
  * vault_created               vault_created
  * vault_staked                vault_staked        (informational, no DB write)
  * milestone_checked_in        milestone_checked_in (informational)
- * deadline_extended           deadline_extended   (informational)
+ * deadline_extended           deadline_extended   (updates vaults.end_date)
  * vault_slashed               vault_failed
  * vault_completed             vault_completed
  * vault_cancelled             vault_cancelled
@@ -491,11 +621,11 @@ function routeToPayloadParser(
  * vault_paused                vault_paused        (informational)
  * vault_unpaused              vault_unpaused      (informational)
  * milestone_claimed           milestone_created   (partial-release, informational)
- * ?????????????????????????????????????????????????????????????????????????????
+ * -------------------------------------------------------------------------
  *
  * Sources for check_in `source` topic:
- *   symbol_short!("oracle")    ? "oracle"
- *   symbol_short!("verifier")  ? "verifier"
+ *   symbol_short!("oracle")    -> "oracle"
+ *   symbol_short!("verifier")  -> "verifier"
  */
 
 /**
@@ -566,6 +696,7 @@ export function parseHorizonEvent(rawEvent: HorizonEvent): ParseResult {
       milestone_created:       'milestone_created',
       milestone_validated:     'milestone_validated',
       settlement_summary:      'settlement_summary',
+      deadline_extended:       'deadline_extended',
       // Aliases: contract emits these Symbol topics ? mapped EventType
       vault_slashed:           'vault_failed',    // slash = failure destination
       vault_withdrawn:         'vault_cancelled', // withdraw = cancelled state
@@ -580,7 +711,6 @@ export function parseHorizonEvent(rawEvent: HorizonEvent): ParseResult {
     const INFORMATIONAL_TOPICS = new Set([
       'vault_staked',
       'milestone_checked_in',
-      'deadline_extended',
       'vault_paused',
       'vault_unpaused',
       'milestone_claimed',
@@ -602,7 +732,7 @@ export function parseHorizonEvent(rawEvent: HorizonEvent): ParseResult {
     }
 
     // Route to appropriate payload parser based on event type
-    const payload = routeToPayloadParser(eventType, rawEvent.value.xdr)
+    const payload = routeToPayloadParser(eventType, rawEvent.value.xdr, rawEvent.topic)
     
     if (!payload) {
       return {

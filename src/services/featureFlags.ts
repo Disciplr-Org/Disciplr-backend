@@ -164,31 +164,43 @@ export async function getFlag(
   orgId: string | null,
   context: FeatureFlagContext = {},
 ): Promise<boolean> {
-  // Org-specific and fallback-to-global lookups share one cache key per
-  // (name, orgId, context), since an org either has an override or falls
-  // through to the global evaluation - never both in the same call.
-  const cacheKey = getCacheKey(name, orgId, orgId ? context : undefined)
-
-  try {
-    return await getOrSet<boolean>(cacheKey, FLAG_CACHE_TTL_SECONDS, async () => {
-      if (orgId) {
-        try {
-          const row = await db('feature_flags').where({ name, org_id: orgId }).first() as FeatureFlagRow | undefined
-          if (row) {
-            return coerceBoolean(row.enabled)
-          }
-        } catch (error) {
-          console.error(`Error fetching org-specific flag ${name} for ${orgId}:`, error)
-        }
+  if (orgId) {
+    const cacheKey = getCacheKey(name, orgId, context)
+    const orgVal = await getOrSet<boolean | null>(cacheKey, FLAG_CACHE_TTL_SECONDS, async () => {
+      try {
+        const row = await db('feature_flags').where({ name, org_id: orgId }).first() as FeatureFlagRow | undefined
+        return row ? coerceBoolean(row.enabled) : null
+      } catch (error) {
+        console.error(`Error fetching org-specific flag ${name} for org ${orgId}:`, error)
+        return null
       }
+    })
+    if (orgVal !== null) return orgVal
+  }
 
+  const globalCacheKey = getCacheKey(name, orgId, orgId ? context : undefined)
+  return getOrSet<boolean>(globalCacheKey, FLAG_CACHE_TTL_SECONDS, async () => {
+    if (orgId) {
+      try {
+        const row = await db('feature_flags').where({ name, org_id: orgId }).first() as FeatureFlagRow | undefined
+        if (row) return coerceBoolean(row.enabled)
+      } catch (error) {
+        console.error(`Error fetching org-specific flag ${name} for ${orgId}:`, error)
+      }
+    }
+    try {
       const globalRow = await db('feature_flags').where({ name, org_id: null }).first() as FeatureFlagRow | undefined
       return evaluateTargetedFlag(globalRow, name, orgId, context)
-    })
-  } catch (error) {
-    console.error(`Error fetching flag ${name}:`, error)
-    return false
-  }
+    } catch (error) {
+      console.error(`Error fetching global flag ${name}:`, error)
+      return false
+    }
+  })
+}
+
+export interface FeatureFlagUpdateOptions {
+  rollout_percentage?: number | null
+  rules?: FeatureFlagRule[] | null
 }
 
 /**
@@ -198,11 +210,23 @@ export async function setFlag(
   name: string,
   orgId: string | null,
   enabled: boolean,
+  options?: FeatureFlagUpdateOptions,
 ): Promise<boolean> {
   try {
+    const changes: Record<string, unknown> = { enabled, updated_at: db.fn.now() }
+
+    if (options && Object.prototype.hasOwnProperty.call(options, 'rollout_percentage')) {
+      changes.rollout_percentage = options.rollout_percentage ?? null
+    }
+    if (options && Object.prototype.hasOwnProperty.call(options, 'rules')) {
+      changes.rules = options.rules === null || options.rules === undefined
+        ? null
+        : JSON.stringify(options.rules)
+    }
+
     const updated = await db('feature_flags')
       .where({ name, org_id: orgId })
-      .update({ enabled, updated_at: db.fn.now() })
+      .update(changes)
 
     if (updated === 0) {
       await db('feature_flags').insert({
@@ -210,6 +234,12 @@ export async function setFlag(
         org_id: orgId,
         enabled,
         updated_at: db.fn.now(),
+        ...(Object.prototype.hasOwnProperty.call(changes, 'rollout_percentage')
+          ? { rollout_percentage: changes.rollout_percentage }
+          : {}),
+        ...(Object.prototype.hasOwnProperty.call(changes, 'rules')
+          ? { rules: changes.rules }
+          : {}),
       })
     }
 
@@ -233,13 +263,13 @@ export async function getAllFlags(orgId: string | null): Promise<Record<string, 
   try {
     const globalRows = await db('feature_flags').where({ org_id: null })
     for (const row of globalRows) {
-      flags[row.name] = row.enabled
+      flags[row.name] = coerceBoolean(row.enabled)
     }
 
     if (orgId) {
       const orgRows = await db('feature_flags').where({ org_id: orgId })
       for (const row of orgRows) {
-        flags[row.name] = row.enabled
+        flags[row.name] = coerceBoolean(row.enabled)
       }
     }
     return flags

@@ -212,15 +212,7 @@ When drift is detected:
 
 ### Testing
 
-```bash
-# Run reconciliation tests
-bun test src/tests/transactionETL.reconcile.test.ts
-
-# With coverage
-bun test src/tests/transactionETL.reconcile.test.ts --coverage
-```
-
-Test coverage includes:
+Note: No standalone transaction ETL reconciliation test file currently exists in `src/tests/`. Intended test scenarios:
 - Status drift detection
 - Missing on-chain vault
 - RPC timeout handling

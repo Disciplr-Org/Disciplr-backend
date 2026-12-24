@@ -8,7 +8,7 @@ This document explains the policy intent and links to contract tests that protec
 
 ## Policy Contract
 
-The active security-header contract is asserted in `src/tests/helmet.test.ts`.
+Security header assertions are exercised in `tests/security.integration.test.ts` (no standalone Helmet contract test file currently exists).
 
 Representative endpoint coverage includes:
 - Unauthenticated endpoints: `GET /`, `GET /api/health`
@@ -51,5 +51,5 @@ Rationale:
 ## Traceability
 
 - Runtime configuration source of truth: `src/app.ts`
-- Contract tests: `src/tests/helmet.test.ts`
+- Security integration tests: `tests/security.integration.test.ts` (no standalone Helmet test file currently exists)
 - Security integration overview: `docs/SECURITY_INTEGRATION_TESTS.md`

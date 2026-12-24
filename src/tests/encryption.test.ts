@@ -1,320 +1,699 @@
-/**
- * Tests for field-level envelope encryption (src/lib/encryption.ts).
- *
- * Covers the security-critical behaviours called out in the design:
- *   - round-trip of arbitrary plaintext (including empty / unicode);
- *   - tamper detection via the GCM auth tag;
- *   - wrong-key rejection;
- *   - key-id tagged rotation: data written under a retired key still decrypts;
- *   - fail-closed when no key is configured (startup misconfiguration);
- *   - never silently returning ciphertext on a decryption failure.
- *
- * Keys are configured purely through process.env, which resolveKeys() reads
- * fresh on every call, so each test sets the exact key set it needs.
- */
-
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals'
-import { randomBytes } from 'node:crypto'
+import { Buffer } from 'node:buffer'
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals'
 import {
+  invalidateKeys,
+  resolveKeys,
   encryptField,
+  isEncrypted,
   decryptField,
   encryptNullable,
   decryptNullable,
-  isEncrypted,
-  resolveKeys,
+  getKeyId,
+  auditKeyUsage,
   DecryptionError,
   EncryptionKeyError,
 } from '../lib/encryption.js'
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+describe('Field Encryption (src/lib/encryption.ts)', () => {
+  // Deterministic 32-byte test keys (base64-encoded)
+  const KEY_32_BYTES_1 = Buffer.alloc(32, 1).toString('base64')
+  const KEY_32_BYTES_2 = Buffer.alloc(32, 2).toString('base64')
 
-const genKey = (): string => randomBytes(32).toString('base64')
+  const originalEnvKey = process.env.FIELD_ENCRYPTION_KEY
+  const originalEnvKeys = process.env.FIELD_ENCRYPTION_KEYS
 
-/** Snapshot and restore the encryption env vars around each test. */
-let savedKey: string | undefined
-let savedKeys: string | undefined
-
-beforeEach(() => {
-  savedKey = process.env.FIELD_ENCRYPTION_KEY
-  savedKeys = process.env.FIELD_ENCRYPTION_KEYS
-})
-
-afterEach(() => {
-  if (savedKey === undefined) delete process.env.FIELD_ENCRYPTION_KEY
-  else process.env.FIELD_ENCRYPTION_KEY = savedKey
-  if (savedKeys === undefined) delete process.env.FIELD_ENCRYPTION_KEYS
-  else process.env.FIELD_ENCRYPTION_KEYS = savedKeys
-})
-
-const useSingleKey = (key = genKey()): string => {
-  delete process.env.FIELD_ENCRYPTION_KEYS
-  process.env.FIELD_ENCRYPTION_KEY = key
-  return key
-}
-
-// ─── Round-trip ────────────────────────────────────────────────────────────────
-
-describe('encryptField / decryptField round-trip', () => {
-  beforeEach(() => useSingleKey())
-
-  it('round-trips a typical secret', () => {
-    const plaintext = 'whsec_' + randomBytes(24).toString('hex')
-    const encrypted = encryptField(plaintext)
-    expect(encrypted).not.toContain(plaintext)
-    expect(decryptField(encrypted)).toBe(plaintext)
-  })
-
-  it('round-trips an empty string', () => {
-    const encrypted = encryptField('')
-    expect(isEncrypted(encrypted)).toBe(true)
-    expect(decryptField(encrypted)).toBe('')
-  })
-
-  it('round-trips unicode and long plaintext', () => {
-    const plaintext = '🔐 secret — ' + 'x'.repeat(10_000) + ' Ω'
-    expect(decryptField(encryptField(plaintext))).toBe(plaintext)
-  })
-
-  it('produces a different ciphertext each time (random IV)', () => {
-    const a = encryptField('same')
-    const b = encryptField('same')
-    expect(a).not.toBe(b)
-    expect(decryptField(a)).toBe('same')
-    expect(decryptField(b)).toBe('same')
-  })
-
-  it('tags ciphertext with the v1 scheme and the active key id', () => {
-    const encrypted = encryptField('hello')
-    const [version, kid] = encrypted.split(':')
-    expect(version).toBe('v1')
-    expect(kid).toBe('default') // single-key shorthand uses the "default" id
-  })
-})
-
-// ─── isEncrypted ────────────────────────────────────────────────────────────────
-
-describe('isEncrypted', () => {
-  beforeEach(() => useSingleKey())
-
-  it('recognises encryptField output', () => {
-    expect(isEncrypted(encryptField('x'))).toBe(true)
-  })
-
-  it('rejects plaintext and other shapes', () => {
-    expect(isEncrypted('plain text secret')).toBe(false)
-    expect(isEncrypted('v1:only:three')).toBe(false)
-    expect(isEncrypted('v2:a:b:c:d')).toBe(false)
-  })
-})
-
-// ─── Tamper detection ───────────────────────────────────────────────────────────
-
-describe('tamper detection (GCM auth failure)', () => {
-  beforeEach(() => useSingleKey())
-
-  it('rejects a flipped byte in the ciphertext segment', () => {
-    const encrypted = encryptField('tamper-me')
-    const parts = encrypted.split(':')
-    const cipherBuf = Buffer.from(parts[4], 'base64')
-    cipherBuf[0] ^= 0x01 // flip one bit
-    parts[4] = cipherBuf.toString('base64')
-    const tampered = parts.join(':')
-
-    expect(() => decryptField(tampered)).toThrow(DecryptionError)
-  })
-
-  it('rejects a tampered auth tag', () => {
-    const encrypted = encryptField('tamper-me')
-    const parts = encrypted.split(':')
-    const tagBuf = Buffer.from(parts[3], 'base64')
-    tagBuf[0] ^= 0xff
-    parts[3] = tagBuf.toString('base64')
-
-    expect(() => decryptField(parts.join(':'))).toThrow(DecryptionError)
-  })
-
-  it('rejects a tampered IV', () => {
-    const encrypted = encryptField('tamper-me')
-    const parts = encrypted.split(':')
-    const ivBuf = Buffer.from(parts[2], 'base64')
-    ivBuf[0] ^= 0xff
-    parts[2] = ivBuf.toString('base64')
-
-    expect(() => decryptField(parts.join(':'))).toThrow(DecryptionError)
-  })
-
-  it('never returns the ciphertext on failure (no silent passthrough)', () => {
-    const encrypted = encryptField('secret')
-    const parts = encrypted.split(':')
-    parts[4] = Buffer.from('garbage').toString('base64')
-    const tampered = parts.join(':')
-
-    let returned: string | undefined
-    try {
-      returned = decryptField(tampered)
-    } catch {
-      returned = undefined
-    }
-    expect(returned).toBeUndefined()
-  })
-})
-
-// ─── Malformed input ─────────────────────────────────────────────────────────────
-
-describe('malformed ciphertext', () => {
-  beforeEach(() => useSingleKey())
-
-  it('rejects a value with the wrong number of segments', () => {
-    expect(() => decryptField('not-encrypted')).toThrow(DecryptionError)
-    expect(() => decryptField('v1:default:iv:tag')).toThrow(/5 colon-separated/)
-  })
-
-  it('rejects an unsupported scheme version', () => {
-    const e = encryptField('x').split(':')
-    e[0] = 'v9'
-    expect(() => decryptField(e.join(':'))).toThrow(/scheme version/)
-  })
-
-  it('rejects an IV of the wrong length', () => {
-    const e = encryptField('x').split(':')
-    e[2] = Buffer.alloc(8, 1).toString('base64') // 8 bytes, expected 12
-    expect(() => decryptField(e.join(':'))).toThrow(/IV must be/)
-  })
-})
-
-// ─── Wrong key ───────────────────────────────────────────────────────────────────
-
-describe('wrong key rejection', () => {
-  it('cannot decrypt with a different key under the same key id', () => {
-    useSingleKey(genKey())
-    const encrypted = encryptField('secret')
-
-    // Swap in a different key but keep the id ("default") so lookup succeeds
-    // and only the GCM auth check fails.
-    useSingleKey(genKey())
-    expect(() => decryptField(encrypted)).toThrow(DecryptionError)
-    expect(() => decryptField(encrypted)).toThrow(/authentication failed/)
-  })
-})
-
-// ─── Key rotation (key-id tagging) ──────────────────────────────────────────────
-
-describe('key rotation via FIELD_ENCRYPTION_KEYS', () => {
-  it('decrypts data written under a now-retired key', () => {
-    const oldKey = genKey()
-    const newKey = genKey()
-
-    // 1. Write under the original key (id "k1").
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([{ kid: 'k1', key: oldKey }])
-    const ciphertext = encryptField('rotate-me')
-    expect(ciphertext.split(':')[1]).toBe('k1')
-
-    // 2. Rotate: k2 becomes active, k1 retained for decryption only.
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
-      { kid: 'k2', key: newKey },
-      { kid: 'k1', key: oldKey },
-    ])
-
-    // Old data still decrypts (tagged k1)…
-    expect(decryptField(ciphertext)).toBe('rotate-me')
-    // …and new data is written under the active key k2.
-    const fresh = encryptField('new-data')
-    expect(fresh.split(':')[1]).toBe('k2')
-    expect(decryptField(fresh)).toBe('new-data')
-  })
-
-  it('the first key in the list is the active encryption key', () => {
-    const k1 = genKey()
-    const k2 = genKey()
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
-      { kid: 'primary', key: k1 },
-      { kid: 'secondary', key: k2 },
-    ])
-    expect(resolveKeys()[0].kid).toBe('primary')
-    expect(encryptField('x').split(':')[1]).toBe('primary')
-  })
-
-  it('fails decryption when the tagged key id was rotated out entirely', () => {
-    const oldKey = genKey()
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([{ kid: 'k1', key: oldKey }])
-    const ciphertext = encryptField('orphan')
-
-    // Replace k1 with an unrelated key id — k1 is no longer resolvable.
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([{ kid: 'k2', key: genKey() }])
-    expect(() => decryptField(ciphertext)).toThrow(/No field encryption key configured for key id "k1"/)
-  })
-})
-
-// ─── Key configuration / startup failures ───────────────────────────────────────
-
-describe('key configuration validation', () => {
-  it('throws when no key is configured (fail closed)', () => {
-    delete process.env.FIELD_ENCRYPTION_KEY
+  beforeEach(() => {
+    jest.useFakeTimers()
     delete process.env.FIELD_ENCRYPTION_KEYS
-    expect(() => resolveKeys()).toThrow(EncryptionKeyError)
-    expect(() => encryptField('x')).toThrow(/No field encryption key configured/)
+    process.env.FIELD_ENCRYPTION_KEY = KEY_32_BYTES_1
+    invalidateKeys()
   })
 
-  it('rejects a key that is not 32 bytes', () => {
-    useSingleKey(randomBytes(16).toString('base64')) // 16 bytes, too short
-    expect(() => resolveKeys()).toThrow(/must decode to 32 bytes/)
+  afterEach(() => {
+    jest.useRealTimers()
+    if (originalEnvKey !== undefined) {
+      process.env.FIELD_ENCRYPTION_KEY = originalEnvKey
+    } else {
+      delete process.env.FIELD_ENCRYPTION_KEY
+    }
+    if (originalEnvKeys !== undefined) {
+      process.env.FIELD_ENCRYPTION_KEYS = originalEnvKeys
+    } else {
+      delete process.env.FIELD_ENCRYPTION_KEYS
+    }
+    invalidateKeys()
   })
 
-  it('rejects malformed FIELD_ENCRYPTION_KEYS JSON', () => {
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = '{ not json'
-    expect(() => resolveKeys()).toThrow(/not valid JSON/)
+  // ── Error Classes ──────────────────────────────────────────────────────────
+
+  describe('Error Classes', () => {
+    it('DecryptionError should inherit from Error and have correct name', () => {
+      const err = new DecryptionError('Decryption failed')
+      expect(err).toBeInstanceOf(Error)
+      expect(err).toBeInstanceOf(DecryptionError)
+      expect(err.name).toBe('DecryptionError')
+      expect(err.message).toBe('Decryption failed')
+    })
+
+    it('EncryptionKeyError should inherit from Error and have correct name', () => {
+      const err = new EncryptionKeyError('Key error')
+      expect(err).toBeInstanceOf(Error)
+      expect(err).toBeInstanceOf(EncryptionKeyError)
+      expect(err.name).toBe('EncryptionKeyError')
+      expect(err.message).toBe('Key error')
+    })
   })
 
-  it('rejects an empty FIELD_ENCRYPTION_KEYS array', () => {
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = '[]'
-    expect(() => resolveKeys()).toThrow(/non-empty JSON array/)
+  // ── resolveKeys ────────────────────────────────────────────────────────────
+
+  describe('resolveKeys', () => {
+    it('happy path: resolves single key from FIELD_ENCRYPTION_KEY under default kid', () => {
+      process.env.FIELD_ENCRYPTION_KEY = KEY_32_BYTES_1
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      invalidateKeys()
+
+      const keys = resolveKeys()
+      expect(keys).toHaveLength(1)
+      expect(keys[0].kid).toBe('default')
+      expect(keys[0].key).toEqual(Buffer.alloc(32, 1))
+    })
+
+    it('happy path: resolves multiple keys from FIELD_ENCRYPTION_KEYS in priority order', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'active-key', key: KEY_32_BYTES_1 },
+        { kid: 'retired-key', key: KEY_32_BYTES_2 },
+      ])
+      delete process.env.FIELD_ENCRYPTION_KEY
+      invalidateKeys()
+
+      const keys = resolveKeys()
+      expect(keys).toHaveLength(2)
+      expect(keys[0].kid).toBe('active-key')
+      expect(keys[0].key).toEqual(Buffer.alloc(32, 1))
+      expect(keys[1].kid).toBe('retired-key')
+      expect(keys[1].key).toEqual(Buffer.alloc(32, 2))
+    })
+
+    it('happy path: FIELD_ENCRYPTION_KEYS takes precedence over FIELD_ENCRYPTION_KEY', () => {
+      process.env.FIELD_ENCRYPTION_KEY = KEY_32_BYTES_1
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'json-key', key: KEY_32_BYTES_2 },
+      ])
+      invalidateKeys()
+
+      const keys = resolveKeys()
+      expect(keys).toHaveLength(1)
+      expect(keys[0].kid).toBe('json-key')
+      expect(keys[0].key).toEqual(Buffer.alloc(32, 2))
+    })
+
+    it('happy path: skips invalid or malformed retired keys with a warning and preserves valid keys', () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'active-key', key: KEY_32_BYTES_1 },
+        { kid: 'bad-shape-retired', key: 123 }, // invalid shape
+        { kid: 'bad-length-retired', key: Buffer.alloc(16).toString('base64') }, // 16 bytes instead of 32
+        null, // null entry
+        { kid: 'valid-retired', key: KEY_32_BYTES_2 },
+      ])
+      invalidateKeys()
+
+      const keys = resolveKeys()
+      expect(keys).toHaveLength(2)
+      expect(keys[0].kid).toBe('active-key')
+      expect(keys[1].kid).toBe('valid-retired')
+      expect(warnSpy).toHaveBeenCalled()
+      warnSpy.mockRestore()
+    })
+
+    it('failure mode 1: throws EncryptionKeyError if neither key env variable is set or configured', () => {
+      delete process.env.FIELD_ENCRYPTION_KEY
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      invalidateKeys()
+
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('No field encryption key configured')
+    })
+
+    it('failure mode 2: throws EncryptionKeyError if FIELD_ENCRYPTION_KEYS is not valid JSON', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = '{ invalid json'
+      invalidateKeys()
+
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('FIELD_ENCRYPTION_KEYS is not valid JSON')
+    })
+
+    it('failure mode 3: throws EncryptionKeyError if FIELD_ENCRYPTION_KEYS is an empty array or not an array', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = '[]'
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('must be a non-empty JSON array')
+
+      process.env.FIELD_ENCRYPTION_KEYS = '{"kid": "default"}'
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('must be a non-empty JSON array')
+    })
+
+    it('failure mode 4: throws EncryptionKeyError if active key (index 0) has an invalid shape', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'active' }, // missing key
+      ])
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('FIELD_ENCRYPTION_KEYS[0] must be an object with string "kid" and "key" fields')
+
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([null])
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+    })
+
+    it('failure mode 5: throws EncryptionKeyError if active key is not 32 bytes or invalid base64', () => {
+      // 16 bytes instead of 32
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'short-key', key: Buffer.alloc(16).toString('base64') },
+      ])
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('must decode to 32 bytes (got 16)')
+
+      // Single key shorthand with wrong length
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      process.env.FIELD_ENCRYPTION_KEY = Buffer.alloc(24).toString('base64')
+      invalidateKeys()
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('must decode to 32 bytes (got 24)')
+    })
+
+    it('failure mode 6: throws EncryptionKeyError if duplicate key IDs are configured', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'duplicate-kid', key: KEY_32_BYTES_1 },
+        { kid: 'duplicate-kid', key: KEY_32_BYTES_2 },
+      ])
+      invalidateKeys()
+
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => resolveKeys()).toThrow('Duplicate field encryption key id "duplicate-kid"')
+    })
   })
 
-  it('rejects entries missing kid or key', () => {
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([{ kid: 'k1' }])
-    expect(() => resolveKeys()).toThrow(/string "kid" and "key"/)
+  // ── invalidateKeys ─────────────────────────────────────────────────────────
+
+  describe('invalidateKeys', () => {
+    it('happy path: purges cached keys so updated environment variables take effect', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'key-v1', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      // Active key is cached as key-v1 on first encryption
+      const ct1 = encryptField('test')
+      expect(getKeyId(ct1)).toBe('key-v1')
+
+      // Update env var to key-v2 without invalidating: encryptField still uses cached key-v1
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'key-v2', key: KEY_32_BYTES_2 },
+      ])
+      const ct2 = encryptField('test')
+      expect(getKeyId(ct2)).toBe('key-v1')
+
+      // After invalidateKeys: encryptField picks up the new key-v2
+      invalidateKeys()
+      const ct3 = encryptField('test')
+      expect(getKeyId(ct3)).toBe('key-v2')
+    })
+
+    it('failure mode 1: purges cache so subsequent operations fail closed when env keys are deleted', () => {
+      process.env.FIELD_ENCRYPTION_KEY = KEY_32_BYTES_1
+      invalidateKeys()
+      expect(resolveKeys()).toBeDefined()
+
+      // Delete env vars; without invalidateKeys it would return old cached key
+      delete process.env.FIELD_ENCRYPTION_KEY
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      invalidateKeys()
+
+      expect(() => resolveKeys()).toThrow(EncryptionKeyError)
+      expect(() => encryptField('test')).toThrow(EncryptionKeyError)
+    })
+
+    it('failure mode 2: purges cache so subsequent operations fail closed when env keys become malformed', () => {
+      process.env.FIELD_ENCRYPTION_KEY = KEY_32_BYTES_1
+      invalidateKeys()
+      expect(encryptField('hello')).toBeDefined()
+
+      process.env.FIELD_ENCRYPTION_KEYS = 'malformed-json{'
+      delete process.env.FIELD_ENCRYPTION_KEY
+      invalidateKeys()
+
+      expect(() => encryptField('hello')).toThrow(EncryptionKeyError)
+    })
   })
 
-  it('rejects duplicate key ids', () => {
-    const key = genKey()
-    delete process.env.FIELD_ENCRYPTION_KEY
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
-      { kid: 'dup', key },
-      { kid: 'dup', key },
-    ])
-    expect(() => resolveKeys()).toThrow(/Duplicate field encryption key id "dup"/)
+  // ── encryptField ───────────────────────────────────────────────────────────
+
+  describe('encryptField', () => {
+    it('happy path: encrypts plaintext into v1:<kid>:<iv_b64>:<authTag_b64>:<ciphertext_b64>', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'active-key-v1', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const plaintext = 'super-secret-payload-12345'
+      const ciphertext = encryptField(plaintext)
+
+      expect(typeof ciphertext).toBe('string')
+      const parts = ciphertext.split(':')
+      expect(parts).toHaveLength(5)
+      expect(parts[0]).toBe('v1')
+      expect(parts[1]).toBe('active-key-v1')
+
+      // IV must be 12 bytes base64 decoded
+      const ivBuf = Buffer.from(parts[2], 'base64')
+      expect(ivBuf.length).toBe(12)
+
+      // Auth tag must be 16 bytes base64 decoded
+      const tagBuf = Buffer.from(parts[3], 'base64')
+      expect(tagBuf.length).toBe(16)
+
+      // Ciphertext must be non-empty base64 decoded
+      const cipherBuf = Buffer.from(parts[4], 'base64')
+      expect(cipherBuf.length).toBeGreaterThan(0)
+    })
+
+    it('happy path: encrypts empty string cleanly', () => {
+      const ciphertext = encryptField('')
+      expect(isEncrypted(ciphertext)).toBe(true)
+      expect(decryptField(ciphertext)).toBe('')
+    })
+
+    it('happy path: produces distinct IVs and ciphertexts for repeated encryptions of the same plaintext', () => {
+      const secret = 'identical-secret'
+      const ct1 = encryptField(secret)
+      const ct2 = encryptField(secret)
+
+      expect(ct1).not.toBe(ct2)
+      const [, , iv1, tag1, body1] = ct1.split(':')
+      const [, , iv2, tag2, body2] = ct2.split(':')
+      expect(iv1).not.toBe(iv2)
+      expect(tag1).not.toBe(tag2)
+      expect(body1).not.toBe(body2)
+    })
+
+    it('failure mode 1: throws EncryptionKeyError if no keys are configured', () => {
+      delete process.env.FIELD_ENCRYPTION_KEY
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      invalidateKeys()
+
+      expect(() => encryptField('secret')).toThrow(EncryptionKeyError)
+    })
+
+    it('failure mode 2: throws EncryptionKeyError if active key has invalid byte length', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'short', key: Buffer.alloc(10).toString('base64') },
+      ])
+      invalidateKeys()
+
+      expect(() => encryptField('secret')).toThrow(EncryptionKeyError)
+      expect(() => encryptField('secret')).toThrow('must decode to 32 bytes (got 10)')
+    })
   })
 
-  it('prefers FIELD_ENCRYPTION_KEYS over FIELD_ENCRYPTION_KEY when both are set', () => {
-    process.env.FIELD_ENCRYPTION_KEY = genKey()
-    process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([{ kid: 'json-key', key: genKey() }])
-    expect(resolveKeys()).toHaveLength(1)
-    expect(resolveKeys()[0].kid).toBe('json-key')
+  // ── isEncrypted ────────────────────────────────────────────────────────────
+
+  describe('isEncrypted', () => {
+    it('happy path: returns true for valid ciphertext produced by encryptField', () => {
+      const ct = encryptField('plaintext')
+      expect(isEncrypted(ct)).toBe(true)
+    })
+
+    it('happy path: returns true for properly structured 5-part v1 ciphertext string', () => {
+      const fakeCiphertext = 'v1:kid:ivb64:tagb64:cipherb64'
+      expect(isEncrypted(fakeCiphertext)).toBe(true)
+    })
+
+    it('failure mode 1: returns false for raw plaintext', () => {
+      expect(isEncrypted('raw-plaintext-secret')).toBe(false)
+      expect(isEncrypted('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9')).toBe(false)
+    })
+
+    it('failure mode 2: returns false for wrong scheme version', () => {
+      expect(isEncrypted('v2:kid:iv:tag:ciphertext')).toBe(false)
+      expect(isEncrypted('v0:kid:iv:tag:ciphertext')).toBe(false)
+      expect(isEncrypted('v1')).toBe(false)
+    })
+
+    it('failure mode 3: returns false for invalid segment counts or empty string', () => {
+      expect(isEncrypted('')).toBe(false)
+      expect(isEncrypted('v1:kid:iv:tag')).toBe(false) // 4 segments
+      expect(isEncrypted('v1:kid:iv:tag:cipher:extra')).toBe(false) // 6 segments
+    })
   })
-})
 
-// ─── Nullable helpers ────────────────────────────────────────────────────────────
+  // ── decryptField ───────────────────────────────────────────────────────────
 
-describe('encryptNullable / decryptNullable', () => {
-  beforeEach(() => useSingleKey())
+  describe('decryptField', () => {
+    it('happy path: round-trips ASCII and UTF-8 multi-byte strings', () => {
+      const testCases = [
+        'simple-secret',
+        'Special chars: !@#$%^&*()_+~`|}{[]:;?><,./-=§±',
+        'Unicode text: 🚀 ✨ 🔐 日本語 한국어 🌟',
+        'Multi-line:\nLine 1\r\nLine 2\tTabbed',
+      ]
 
-  it('passes null and undefined through unchanged', () => {
-    expect(encryptNullable(null)).toBeNull()
-    expect(encryptNullable(undefined)).toBeNull()
-    expect(decryptNullable(null)).toBeNull()
-    expect(decryptNullable(undefined)).toBeNull()
+      for (const text of testCases) {
+        const encrypted = encryptField(text)
+        expect(decryptField(encrypted)).toBe(text)
+      }
+    })
+
+    it('happy path: round-trips empty string back to ""', () => {
+      const encrypted = encryptField('')
+      expect(decryptField(encrypted)).toBe('')
+    })
+
+    it('happy path: supports key rotation - decrypts ciphertext produced under a retired key', () => {
+      // Step 1: Encrypt with initial key
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: '2026-01', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const originalSecret = 'secret-created-in-january'
+      const ciphertext = encryptField(originalSecret)
+      expect(ciphertext.startsWith('v1:2026-01:')).toBe(true)
+
+      // Step 2: Rotate key: prepend new active key '2026-06', keep old key '2026-01'
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: '2026-06', key: KEY_32_BYTES_2 },
+        { kid: '2026-01', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      // The old ciphertext must still decrypt under the retired key
+      expect(decryptField(ciphertext)).toBe(originalSecret)
+
+      // New writes use the new active key '2026-06'
+      const newCiphertext = encryptField('secret-created-in-june')
+      expect(newCiphertext.startsWith('v1:2026-06:')).toBe(true)
+      expect(decryptField(newCiphertext)).toBe('secret-created-in-june')
+    })
+
+    it('failure mode 1: throws DecryptionError when ciphertext does not have 5 segments', () => {
+      expect(() => decryptField('v1:single-part')).toThrow(DecryptionError)
+      expect(() => decryptField('v1:single-part')).toThrow(
+        'Malformed ciphertext: expected 5 colon-separated segments',
+      )
+      expect(() => decryptField('v1:1:2:3:4:5')).toThrow(DecryptionError)
+    })
+
+    it('failure mode 2: throws DecryptionError on unsupported scheme version', () => {
+      const badVersion = 'v2:default:AAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:c3R1ZmY='
+      expect(() => decryptField(badVersion)).toThrow(DecryptionError)
+      expect(() => decryptField(badVersion)).toThrow(
+        'Unsupported ciphertext scheme version "v2"',
+      )
+    })
+
+    it('failure mode 3: throws DecryptionError when kid is unknown / not configured', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'current-key', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const ciphertext = 'v1:unknown-key-id:AAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:c3R1ZmY='
+      expect(() => decryptField(ciphertext)).toThrow(DecryptionError)
+      expect(() => decryptField(ciphertext)).toThrow(
+        'No field encryption key configured for key id "unknown-key-id"',
+      )
+    })
+
+    it('failure mode 4: throws DecryptionError when IV length is not 12 bytes', () => {
+      const validCt = encryptField('secret')
+      const [version, kid, , authTag, cipher] = validCt.split(':')
+      const invalidIvB64 = Buffer.alloc(16).toString('base64') // 16 bytes instead of 12
+
+      const tampered = [version, kid, invalidIvB64, authTag, cipher].join(':')
+      expect(() => decryptField(tampered)).toThrow(DecryptionError)
+      expect(() => decryptField(tampered)).toThrow('Malformed ciphertext: IV must be 12 bytes')
+    })
+
+    it('failure mode 5: throws DecryptionError when auth tag length is not 16 bytes', () => {
+      const validCt = encryptField('secret')
+      const [version, kid, iv, , cipher] = validCt.split(':')
+      const invalidTagB64 = Buffer.alloc(12).toString('base64') // 12 bytes instead of 16
+
+      const tampered = [version, kid, iv, invalidTagB64, cipher].join(':')
+      expect(() => decryptField(tampered)).toThrow(DecryptionError)
+      expect(() => decryptField(tampered)).toThrow('Malformed ciphertext: auth tag must be 16 bytes')
+    })
+
+    it('failure mode 6: throws DecryptionError when ciphertext byte is tampered (integrity verification)', () => {
+      const validCt = encryptField('super-confidential')
+      const [version, kid, iv, authTag, cipherB64] = validCt.split(':')
+
+      const cipherBuf = Buffer.from(cipherB64, 'base64')
+      // Flip the first bit
+      cipherBuf[0] ^= 1
+      const tamperedCipherB64 = cipherBuf.toString('base64')
+
+      const tampered = [version, kid, iv, authTag, tamperedCipherB64].join(':')
+      expect(() => decryptField(tampered)).toThrow(DecryptionError)
+      expect(() => decryptField(tampered)).toThrow(
+        'Failed to decrypt field under key id "default": authentication failed (wrong key or tampered ciphertext)',
+      )
+    })
+
+    it('failure mode 7: throws DecryptionError when auth tag is tampered', () => {
+      const validCt = encryptField('super-confidential')
+      const [version, kid, iv, authTagB64, cipher] = validCt.split(':')
+
+      const tagBuf = Buffer.from(authTagB64, 'base64')
+      tagBuf[0] ^= 1
+      const tamperedTagB64 = tagBuf.toString('base64')
+
+      const tampered = [version, kid, iv, tamperedTagB64, cipher].join(':')
+      expect(() => decryptField(tampered)).toThrow(DecryptionError)
+      expect(() => decryptField(tampered)).toThrow('authentication failed')
+    })
+
+    it('failure mode 8: throws DecryptionError when IV is tampered', () => {
+      const validCt = encryptField('super-confidential')
+      const [version, kid, ivB64, authTag, cipher] = validCt.split(':')
+
+      const ivBuf = Buffer.from(ivB64, 'base64')
+      ivBuf[0] ^= 1
+      const tamperedIvB64 = ivBuf.toString('base64')
+
+      const tampered = [version, kid, tamperedIvB64, authTag, cipher].join(':')
+      expect(() => decryptField(tampered)).toThrow(DecryptionError)
+      expect(() => decryptField(tampered)).toThrow('authentication failed')
+    })
+
+    it('failure mode 9: throws DecryptionError when key material for the kid is wrong', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'shared-kid', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const validCt = encryptField('payload')
+
+      // Now configure a different key under the same kid
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'shared-kid', key: KEY_32_BYTES_2 },
+      ])
+      invalidateKeys()
+
+      expect(() => decryptField(validCt)).toThrow(DecryptionError)
+      expect(() => decryptField(validCt)).toThrow('authentication failed (wrong key or tampered ciphertext)')
+    })
   })
 
-  it('encrypts and decrypts a present value', () => {
-    const encrypted = encryptNullable('present')
-    expect(encrypted).not.toBeNull()
-    expect(isEncrypted(encrypted!)).toBe(true)
-    expect(decryptNullable(encrypted)).toBe('present')
+  // ── encryptNullable ────────────────────────────────────────────────────────
+
+  describe('encryptNullable', () => {
+    it('happy path: encrypts non-null strings into valid ciphertext', () => {
+      const res = encryptNullable('valid-value')
+      expect(res).not.toBeNull()
+      expect(isEncrypted(res!)).toBe(true)
+      expect(decryptField(res!)).toBe('valid-value')
+    })
+
+    it('happy path: returns null when input is null or undefined', () => {
+      expect(encryptNullable(null)).toBeNull()
+      expect(encryptNullable(undefined)).toBeNull()
+    })
+
+    it('failure mode 1: throws EncryptionKeyError when given a string but no keys are configured', () => {
+      delete process.env.FIELD_ENCRYPTION_KEY
+      delete process.env.FIELD_ENCRYPTION_KEYS
+      invalidateKeys()
+
+      expect(() => encryptNullable('some-text')).toThrow(EncryptionKeyError)
+    })
+
+    it('failure mode 2: throws EncryptionKeyError when given a string but active key is invalid', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'bad', key: Buffer.alloc(10).toString('base64') },
+      ])
+      invalidateKeys()
+
+      expect(() => encryptNullable('some-text')).toThrow(EncryptionKeyError)
+      expect(() => encryptNullable('some-text')).toThrow('must decode to 32 bytes (got 10)')
+    })
+  })
+
+  // ── decryptNullable ────────────────────────────────────────────────────────
+
+  describe('decryptNullable', () => {
+    it('happy path: decrypts valid ciphertext string', () => {
+      const ct = encryptField('nullable-secret')
+      expect(decryptNullable(ct)).toBe('nullable-secret')
+    })
+
+    it('happy path: returns null when input is null or undefined', () => {
+      expect(decryptNullable(null)).toBeNull()
+      expect(decryptNullable(undefined)).toBeNull()
+    })
+
+    it('failure mode 1: throws DecryptionError when input is a tampered ciphertext string', () => {
+      const validCt = encryptField('secret')
+      const [version, kid, iv, authTag] = validCt.split(':')
+      const tampered = [version, kid, iv, authTag, Buffer.from('corrupt').toString('base64')].join(':')
+
+      expect(() => decryptNullable(tampered)).toThrow(DecryptionError)
+    })
+
+    it('failure mode 2: throws DecryptionError when input is raw plaintext string', () => {
+      expect(() => decryptNullable('not-encrypted-plaintext')).toThrow(DecryptionError)
+      expect(() => decryptNullable('not-encrypted-plaintext')).toThrow('Malformed ciphertext: expected 5 colon-separated segments')
+    })
+
+    it('failure mode 3: throws DecryptionError when ciphertext has an unknown kid', () => {
+      const unknownKidCt = 'v1:unknown:AAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:c3R1ZmY='
+      expect(() => decryptNullable(unknownKidCt)).toThrow(DecryptionError)
+      expect(() => decryptNullable(unknownKidCt)).toThrow('No field encryption key configured for key id "unknown"')
+    })
+  })
+
+  // ── getKeyId ───────────────────────────────────────────────────────────────
+
+  describe('getKeyId', () => {
+    it('happy path: returns the kid from a valid ciphertext string', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'custom-kid-2026', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const ct = encryptField('test')
+      expect(getKeyId(ct)).toBe('custom-kid-2026')
+    })
+
+    it('happy path: returns "default" when encrypted under single-key default configuration', () => {
+      const ct = encryptField('test')
+      expect(getKeyId(ct)).toBe('default')
+    })
+
+    it('failure mode 1: returns null for raw unencrypted plaintext', () => {
+      expect(getKeyId('raw-text-value')).toBeNull()
+      expect(getKeyId('just a regular string with no colons')).toBeNull()
+    })
+
+    it('failure mode 2: returns null for malformed or wrong-version strings', () => {
+      expect(getKeyId('v2:my-kid:iv:tag:cipher')).toBeNull()
+      expect(getKeyId('v1:kid:only-three-segments')).toBeNull()
+      expect(getKeyId('')).toBeNull()
+    })
+  })
+
+  // ── auditKeyUsage ──────────────────────────────────────────────────────────
+
+  describe('auditKeyUsage', () => {
+    it('happy path: tallies countsByKid, unencryptedCount, and totalCount across mixed records', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'key-a', key: KEY_32_BYTES_1 },
+        { kid: 'key-b', key: KEY_32_BYTES_2 },
+      ])
+      invalidateKeys()
+
+      const ctA1 = encryptField('a1')
+      const ctA2 = encryptField('a2')
+
+      // Switch active to key-b to generate ciphertext with key-b
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'key-b', key: KEY_32_BYTES_2 },
+        { kid: 'key-a', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const ctB1 = encryptField('b1')
+
+      const records = [
+        ctA1,
+        null, // should be ignored in totalCount
+        ctA2,
+        undefined, // should be ignored in totalCount
+        ctB1,
+        'unencrypted-plaintext-value',
+      ]
+
+      const report = auditKeyUsage(records)
+      expect(report.totalCount).toBe(4) // 3 encrypted + 1 plaintext
+      expect(report.countsByKid).toEqual({
+        'key-a': 2,
+        'key-b': 1,
+      })
+      expect(report.unencryptedCount).toBe(1)
+      expect(report.unknownKidCount).toBe(0)
+    })
+
+    it('happy path: returns zero counts for an empty array or array containing only null/undefined', () => {
+      const emptyReport = auditKeyUsage([])
+      expect(emptyReport).toEqual({
+        countsByKid: {},
+        unencryptedCount: 0,
+        unknownKidCount: 0,
+        totalCount: 0,
+      })
+
+      const nullsReport = auditKeyUsage([null, undefined, null])
+      expect(nullsReport).toEqual({
+        countsByKid: {},
+        unencryptedCount: 0,
+        unknownKidCount: 0,
+        totalCount: 0,
+      })
+    })
+
+    it('failure mode 1: counts unknown kid when ciphertext has a kid not currently configured', () => {
+      process.env.FIELD_ENCRYPTION_KEYS = JSON.stringify([
+        { kid: 'configured-key', key: KEY_32_BYTES_1 },
+      ])
+      invalidateKeys()
+
+      const unknownKidCt = 'v1:retired-and-removed-kid:AAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:c3R1ZmY='
+      const report = auditKeyUsage([unknownKidCt])
+
+      expect(report.totalCount).toBe(1)
+      expect(report.countsByKid).toEqual({
+        'retired-and-removed-kid': 1,
+      })
+      expect(report.unknownKidCount).toBe(1)
+      expect(report.unencryptedCount).toBe(0)
+    })
+
+    it('failure mode 2: counts malformed encrypted strings as unencryptedCount', () => {
+      const malformedRecords = [
+        'v2:future-scheme:iv:tag:cipher', // wrong version
+        'v1:not:enough:parts', // 4 parts instead of 5
+        'completely-unencrypted',
+      ]
+
+      const report = auditKeyUsage(malformedRecords)
+      expect(report.totalCount).toBe(3)
+      expect(report.unencryptedCount).toBe(3)
+      expect(report.unknownKidCount).toBe(0)
+      expect(report.countsByKid).toEqual({})
+    })
   })
 })

@@ -1,6 +1,19 @@
 import { Knex } from "knex";
 import { CURRENT_EMBEDDING_MODEL_VERSION } from "../services/embeddingProvider.js";
 
+const EMBEDDING_DIMENSIONS = 768;
+const MAX_NEIGHBOR_COUNT = 100;
+const MAX_PAGE_SIZE = 100;
+const MAX_BATCH_IDS = 1000;
+
+function normalizePageSize(limit: number | undefined, fallback = 10): number {
+  const parsed = Number(limit);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return Math.min(MAX_PAGE_SIZE, fallback);
+  }
+  return Math.min(MAX_PAGE_SIZE, Math.trunc(parsed));
+}
+
 export interface MilestoneEmbedding {
   milestone_id: string;
   embedding: number[];
@@ -61,10 +74,24 @@ export class MilestoneRepository {
     embedding: number[],
     modelVersion: string = CURRENT_EMBEDDING_MODEL_VERSION,
   ): Promise<void> {
+    if (!milestoneId) {
+      throw new Error("Invariant violation: milestoneId is required");
+    }
+    if (
+      !Array.isArray(embedding) ||
+      embedding.length !== EMBEDDING_DIMENSIONS ||
+      !embedding.every(
+        (value) => typeof value === "number" && Number.isFinite(value),
+      )
+    ) {
+      throw new Error(
+        `Invariant violation: Embedding must be a ${EMBEDDING_DIMENSIONS}-dimensional float array`,
+      );
+    }
     const vectorLiteral = `[${embedding.join(",")}]`;
     await this.db.raw(
       `INSERT INTO milestone_embeddings (milestone_id, embedding, model_version, updated_at)
-       VALUES (:milestoneId, :vector::vector, :modelVersion, NOW())
+       VALUES (:milestoneId, CAST(:vector AS vector), :modelVersion, NOW())
        ON CONFLICT (milestone_id)
        DO UPDATE SET embedding = EXCLUDED.embedding, model_version = EXCLUDED.model_version, updated_at = NOW()`,
       { milestoneId, vector: vectorLiteral, modelVersion },
@@ -78,7 +105,7 @@ export class MilestoneRepository {
    * The queried milestone itself is excluded from the results.
    *
    * @param milestoneId  The milestone whose stored embedding is used as the query vector.
-   * @param k            Maximum number of neighbours to return (default: 5).
+   * @param k            Maximum number of neighbours to return (default: 5, capped at 100).
    * @returns            Array of { milestone_id, distance } sorted closest-first.
    *                     Returns an empty array when no embedding exists for milestoneId.
    */
@@ -86,6 +113,12 @@ export class MilestoneRepository {
     milestoneId: string,
     k = 5,
   ): Promise<NearestNeighborResult[]> {
+    if (!milestoneId) {
+      throw new Error("Invariant violation: milestoneId is required");
+    }
+    // Cap k so callers cannot inflate a top-k vector lookup into an unbounded LIMIT.
+    const cappedK = Math.min(MAX_NEIGHBOR_COUNT, Math.max(1, Math.trunc(Number(k)) || 5));
+
     // Fetch the query embedding first so we can pass it as a plain literal.
     // This avoids a correlated sub-query that would prevent index use.
     const row = (await this.db("milestone_embeddings")
@@ -99,12 +132,12 @@ export class MilestoneRepository {
       rows: { milestone_id: string; distance: string }[];
     }>(
       `SELECT milestone_id,
-              (embedding <=> :queryVec::vector) AS distance
+              (embedding <=> CAST(:queryVec AS vector)) AS distance
        FROM   milestone_embeddings
        WHERE  milestone_id <> :milestoneId
-       ORDER  BY embedding <=> :queryVec::vector
+       ORDER  BY distance ASC
        LIMIT  :k`,
-      { queryVec: row.embedding_text, milestoneId, k },
+      { queryVec: row.embedding_text, milestoneId, k: cappedK },
     );
 
     return rows.rows.map((r) => ({
@@ -117,6 +150,9 @@ export class MilestoneRepository {
    * Return the stored embedding record for a milestone, or null if absent.
    */
   async findEmbedding(milestoneId: string): Promise<MilestoneEmbedding | null> {
+    if (!milestoneId) {
+      throw new Error("Invariant violation: milestoneId is required");
+    }
     const row = await this.db("milestone_embeddings")
       .where({ milestone_id: milestoneId })
       .select(
@@ -140,6 +176,9 @@ export class MilestoneRepository {
    * Delete the embedding for a milestone (e.g. when the milestone is removed).
    */
   async deleteEmbedding(milestoneId: string): Promise<void> {
+    if (!milestoneId) {
+      throw new Error("Invariant violation: milestoneId is required");
+    }
     await this.db("milestone_embeddings")
       .where({ milestone_id: milestoneId })
       .delete();
@@ -159,10 +198,11 @@ export class MilestoneRepository {
     afterId: string | null,
     limit: number,
   ): Promise<MilestoneSummary[]> {
+    const pageSize = normalizePageSize(limit);
     let query = this.db("milestones")
       .select("id", "title", "description")
       .orderBy("id", "asc")
-      .limit(limit);
+      .limit(pageSize);
 
     if (afterId !== null) {
       query = query.where("id", ">", afterId);
@@ -251,10 +291,11 @@ export class MilestoneRepository {
    * leave a milestone invisible to default reads.
    */
   async softDelete(id: string, deletedAt: Date = new Date()): Promise<boolean> {
+    if (!id) throw new Error("Invariant violation: id is required");
     const updated = await this.db("milestones")
       .where({ id })
       .whereNull("deleted_at")
-      .update({ deleted_at: deletedAt });
+      .update({ deleted_at: deletedAt, updated_at: new Date() });
 
     return updated > 0;
   }
@@ -265,10 +306,11 @@ export class MilestoneRepository {
    * soft-deleted.
    */
   async restore(id: string): Promise<boolean> {
+    if (!id) throw new Error("Invariant violation: id is required");
     const updated = await this.db("milestones")
       .where({ id })
       .whereNotNull("deleted_at")
-      .update({ deleted_at: null });
+      .update({ deleted_at: null, updated_at: new Date() });
 
     return updated > 0;
   }
@@ -280,12 +322,18 @@ export class MilestoneRepository {
   async findEmbeddingModelVersions(
     milestoneIds: string[],
   ): Promise<Map<string, string>> {
-    if (milestoneIds.length === 0) {
+    const uniqueIds = [...new Set(milestoneIds)];
+    if (uniqueIds.length === 0) {
       return new Map();
+    }
+    if (uniqueIds.length > MAX_BATCH_IDS) {
+      throw new Error(
+        `Invariant violation: milestoneIds must contain at most ${MAX_BATCH_IDS} unique entries`,
+      );
     }
 
     const rows = await this.db("milestone_embeddings")
-      .whereIn("milestone_id", milestoneIds)
+      .whereIn("milestone_id", uniqueIds)
       .select("milestone_id", "model_version");
 
     return new Map(
@@ -315,6 +363,8 @@ export class MilestoneRepository {
       includeDeleted = false,
     } = options;
 
+    const pageSize = normalizePageSize(limit);
+
     let query = this.db("milestones")
       .join("vaults", "milestones.vault_id", "vaults.id")
       .select(
@@ -333,7 +383,7 @@ export class MilestoneRepository {
       )
       .where("vaults.organization_id", orgId)
       .orderBy("milestones.id", "asc")
-      .limit(limit);
+      .limit(pageSize);
 
     if (!includeDeleted) {
       query = query.whereNull("milestones.deleted_at");

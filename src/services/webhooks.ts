@@ -1,9 +1,19 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { isIP } from 'node:net'
-import { WebhookSubscriberRepository } from '../repositories/webhookSubscriberRepository.js'
+import {
+  WebhookSubscriberRepository,
+  type ListDeliveryAttemptsOptions,
+  type ListDeliveryAttemptsResult,
+} from '../repositories/webhookSubscriberRepository.js'
 import { retryWithBackoff } from '../utils/retry.js'
+import {
+  EgressBlockedError,
+  fetchPinnedTarget,
+  isPrivateOverrideEnabled,
+  resolvePublicTarget,
+  type EgressTarget,
+} from '../security/egressGuard.js'
 import { db } from '../db/index.js'
-import { applyFieldMasking, FieldPolicy, DEFAULT_FIELD_POLICY, parseFieldPolicy } from '../utils/webhookFieldMasking.js'
+import { applyFieldMasking, FieldPolicy, DEFAULT_FIELD_POLICY } from '../utils/webhookFieldMasking.js'
 import { getTracer } from '../observability/tracing.js'
 
 export interface WebhookDeadLetter {
@@ -59,14 +69,16 @@ export const LATEST_SCHEMA_VERSION = 2
 export const DEFAULT_SCHEMA_VERSION = 1
 export const SUPPORTED_SCHEMA_VERSIONS = new Set([1, 2])
 
-export interface WebhookDeliveryPayload {
-  /** Originating event id in {txHash}:{eventIndex} format */
+export type WebhookDeliveryPayload = {
+  /** Stable originating event identifier; off-chain lifecycle events use UUIDs. */
   eventId: string
   eventType: string
-  timestamp: string
   data: Record<string, unknown>
   organizationId: string
-}
+} & (
+  | { occurredAt: string; timestamp?: string }
+  | { timestamp: string; occurredAt?: string }
+)
 
 export interface WebhookDeliveryResult {
   subscriberId: string
@@ -124,7 +136,7 @@ export interface CircuitBreakerConfig {
  *   { eventId, eventType, timestamp, data, organizationId, schema_version: 1 }
  *
  * v2 – Compact envelope:
- *   { schema_version: 2, event_type, data }
+ *   { schema_version: 2, event_type, organization_id, data }
  */
 export const buildVersionedPayload = (
   subscriber: WebhookSubscriber,
@@ -139,7 +151,7 @@ export const buildVersionedPayload = (
       return JSON.stringify({
         eventId: payload.eventId,
         eventType: payload.eventType,
-        timestamp: payload.timestamp,
+        timestamp: payload.occurredAt ?? payload.timestamp!,
         data: maskedData,
         organizationId: payload.organizationId,
         schema_version: 1,
@@ -148,6 +160,7 @@ export const buildVersionedPayload = (
       return JSON.stringify({
         schema_version: 2,
         event_type: payload.eventType,
+        organization_id: payload.organizationId,
         data: maskedData,
       })
     default:
@@ -164,6 +177,11 @@ export const VAULT_LIFECYCLE_EVENTS = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
 ])
 
 /** All event types the system can produce. Used to validate subscriber event-type filters. */
@@ -172,6 +190,12 @@ export const KNOWN_EVENT_TYPES = new Set([
   'vault_completed',
   'vault_failed',
   'vault_cancelled',
+  'vault.created',
+  'vault.completed',
+  'vault.cancelled',
+  'vault.disputed',
+  'vault.dispute_resolved',
+  'milestone.approved',
   'milestone_created',
   'milestone_validated',
   'settlement_summary',
@@ -365,81 +389,39 @@ export const checkBreaker = async (
 }
 
 /**
- * Returns true when a URL is safe to deliver to.
- *
- * Blocks loopback, link-local, and RFC-1918 addresses.  If
- * WEBHOOK_ALLOWED_HOSTS is set, the target hostname must also match.
+ * Minimum length for a webhook signing secret. Secrets shorter than this are
+ * rejected to prevent accidental use of empty or weak keys.
  */
-export const isUrlAllowed = (
-  url: string,
-  allowedHosts: string[] = (process.env.WEBHOOK_ALLOWED_HOSTS ?? '')
-    .split(',')
-    .map((h) => h.trim())
-    .filter(Boolean),
-): boolean => {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return false
-  }
-
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return false
-  }
-
-  // Strip brackets from IPv6 addresses — Node >= 25 includes them in hostname.
-  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
-  const ipv6MappedMatch = hostname.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f:]+))$/i)
-  const normalizedIpv4 = ipv6MappedMatch
-    ? (ipv6MappedMatch[1] ?? ipv6MappedMatch[2]
-        .split(':')
-        .flatMap((part) => {
-          const value = Number.parseInt(part || '0', 16)
-          return [String((value >> 8) & 255), String(value & 255)]
-        })
-        .slice(-4)
-        .join('.'))
-    : hostname
-
-  // Block loopback and common private ranges (SSRF mitigation)
-  if (
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    normalizedIpv4 === '127.0.0.1' ||
-    hostname === '::1' ||
-    /^10\./.test(normalizedIpv4) ||
-    /^192\.168\./.test(normalizedIpv4) ||
-    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(normalizedIpv4) ||
-    /^169\.254\./.test(normalizedIpv4)
-  ) {
-    return false
-  }
-
-  if (isIP(hostname) === 0 && /(?:^|\.)localtest\.me$/.test(hostname)) {
-    return false
-  }
-
-  if (allowedHosts.length === 0) {
-    return true
-  }
-
-  return allowedHosts.some((h) => hostname === h || hostname.endsWith(`.${h}`))
-}
+const MIN_SECRET_LENGTH = 16
 
 /**
  * Returns the HMAC-SHA256 signature header value for a given payload body.
  * Format: `sha256=<hex-digest>`
+ *
+ * Throws if `secret` is not a non-empty string of at least {@link MIN_SECRET_LENGTH}
+ * characters, preventing signatures from being computed with a trivially
+ * guessable key.
  */
 export const signPayload = (secret: string, body: string): string => {
+  if (!secret || typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Webhook signing secret must be a non-empty string of at least ${MIN_SECRET_LENGTH} characters`,
+    )
+  }
   const digest = createHmac('sha256', secret).update(body, 'utf8').digest('hex')
   return `sha256=${digest}`
 }
 
 /**
  * Verifies a webhook signature in constant time.
+ *
+ * Returns `false` if `secret` is not a valid non-empty string (instead of
+ * silently computing an HMAC with an empty key).
  */
 export const verifySignature = (secret: string, body: string, signature: string): boolean => {
+  if (!secret || typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    return false
+  }
   const expected = signPayload(secret, body)
   if (expected.length !== signature.length) {
     return false
@@ -511,23 +493,33 @@ export const listEgressAllowlist = async (
 
 /**
  * Checks whether a URL is permitted for the given organization, respecting:
- * 1. The global SSRF guard (unconditional baseline).
+ * 1. The shared egress guard (resolve-validate-pin): the URL is resolved to IP
+ *    addresses and every resolved address must be public. DNS rebinding at
+ *    delivery time is prevented because delivery pins the socket to a validated
+ *    IP rather than re-resolving at connect time.
  * 2. The per-org egress allowlist, when configured (deny by policy if not on it).
  *
- * When the org has no allowlist entries the SSRF guard alone governs.
+ * When the org has no allowlist entries the egress guard alone governs.
  */
 export const isUrlAllowedForOrg = async (
   organizationId: string,
   url: string,
 ): Promise<{ allowed: boolean; reason?: string }> => {
-  if (!isUrlAllowed(url)) {
-    return { allowed: false, reason: `Webhook URL not permitted: ${url}` }
+  let target: EgressTarget
+  try {
+    target = await resolvePublicTarget(url, { allowPrivate: isPrivateOverrideEnabled() })
+  } catch (err) {
+    return {
+      allowed: false,
+      reason: `Webhook URL not permitted: ${url}`,
+    }
   }
   const orgHosts = await getEgressAllowlist(organizationId)
   if (orgHosts.length === 0) {
     return { allowed: true }
   }
-  if (!isUrlAllowed(url, orgHosts)) {
+  const hostname = target.hostname
+  if (!orgHosts.some((h) => hostname === h || hostname.endsWith(`.${h}`))) {
     return { allowed: false, reason: `Webhook URL not on egress allowlist for org: ${url}` }
   }
   return { allowed: true }
@@ -540,6 +532,12 @@ export const addSubscriber = async (
   events: string[],
   schemaVersion: number = DEFAULT_SCHEMA_VERSION,
 ): Promise<WebhookSubscriber> => {
+  if (!secret || typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Webhook signing secret must be a non-empty string of at least ${MIN_SECRET_LENGTH} characters`,
+    )
+  }
+
   const check = await isUrlAllowedForOrg(organizationId, url)
   if (!check.allowed) {
     throw new Error(check.reason!)
@@ -574,6 +572,27 @@ export const removeSubscriber = async (id: string): Promise<boolean> => {
 }
 
 /**
+ * Org-scoped removal used by the management routes.
+ *
+ * Unlike {@link removeSubscriber} (which targets a raw id for internal use),
+ * this refuses to delete a subscriber that does not belong to `organizationId`.
+ * The ownership check runs in the repository query, so authorization is
+ * enforced against server-known state rather than inferred from client input.
+ */
+export const removeSubscriberForOrg = async (
+  id: string,
+  organizationId: string,
+): Promise<boolean> => {
+  const removed = await repo.removeForOrg(id, organizationId)
+  if (removed) {
+    breakerCache.delete(id)
+    inFlightProbes.delete(id)
+    await repo.removeBreakerState(id).catch(() => {})
+  }
+  return removed
+}
+
+/**
  * Idempotent variant of addSubscriber.
  *
  * Re-registering the same (org, URL) pair updates the existing row in-place
@@ -586,12 +605,58 @@ export const upsertSubscriber = async (
   secret: string,
   events: string[],
 ): Promise<WebhookSubscriber> => {
+  if (!secret || typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Webhook signing secret must be a non-empty string of at least ${MIN_SECRET_LENGTH} characters`,
+    )
+  }
+
   const check = await isUrlAllowedForOrg(organizationId, url)
   if (!check.allowed) {
     throw new Error(check.reason!)
   }
 
   return repo.upsert({ organizationId, url, secret, events })
+}
+
+export interface UpdateSubscriberPatch {
+  url?: string
+  events?: string[]
+  active?: boolean
+}
+
+export const updateSubscriber = async (
+  organizationId: string,
+  id: string,
+  patch: UpdateSubscriberPatch,
+): Promise<WebhookSubscriber | null> => {
+  if (patch.url !== undefined) {
+    const check = await isUrlAllowedForOrg(organizationId, patch.url)
+    if (!check.allowed) {
+      throw new Error(check.reason ?? `Webhook URL not permitted: ${patch.url}`)
+    }
+  }
+
+  if (patch.events !== undefined) {
+    const unknownEvent = patch.events.find((e) => !KNOWN_EVENT_TYPES.has(e))
+    if (unknownEvent) {
+      throw new Error(
+        `Unknown event type: "${unknownEvent}". ` +
+        `Known types: ${[...KNOWN_EVENT_TYPES].join(', ')}`,
+      )
+    }
+  }
+
+  const updated = await repo.update(id, organizationId, patch)
+  if (!updated) return null
+
+  if (patch.url !== undefined) {
+    breakerCache.delete(id)
+    inFlightProbes.delete(id)
+    await repo.removeBreakerState(id).catch(() => {})
+  }
+
+  return updated
 }
 
 /**
@@ -609,6 +674,11 @@ export const rotateSubscriberSecret = async (
   organizationId: string,
   newSecret: string,
 ): Promise<WebhookSubscriber | null> => {
+  if (!newSecret || typeof newSecret !== 'string' || newSecret.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Webhook signing secret must be a non-empty string of at least ${MIN_SECRET_LENGTH} characters`,
+    )
+  }
   return repo.rotateSecret(id, organizationId, newSecret)
 }
 
@@ -639,6 +709,11 @@ export const isPreviousSecretInGrace = (subscriber: WebhookSubscriber): boolean 
 export const listSubscribers = async (organizationId: string): Promise<WebhookSubscriber[]> =>
   repo.findByOrg(organizationId)
 
+export const listDeliveryAttempts = async (
+  subscriberId: string,
+  opts: ListDeliveryAttemptsOptions,
+): Promise<ListDeliveryAttemptsResult> => repo.listDeliveryAttempts(subscriberId, opts)
+
 /**
  * Updates the field masking policy for a subscriber.
  * Returns null when the subscriber does not exist or belongs to a different org.
@@ -660,6 +735,7 @@ const deliverOnce = async (
   subscriber: WebhookSubscriber,
   payload: WebhookDeliveryPayload,
   timeoutMs = 10_000,
+  target?: EgressTarget,
 ): Promise<number> => {
   const tracer = getTracer()
   return tracer.withSpan(
@@ -672,43 +748,57 @@ const deliverOnce = async (
       const body = buildVersionedPayload(subscriber, payload)
       const signature = signPayload(subscriber.secret, body)
 
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      // Resolve and validate the destination on every delivery attempt unless a
+      // pre-validated target is supplied (the dispatcher resolves once before
+      // the retry loop). Pin the socket to the validated IP; a blocked
+      // destination throws EgressBlockedError before any socket is opened.
+      let resolved = target
+      if (!resolved) {
+          try {
+            resolved = await resolvePublicTarget(subscriber.url, {
+              allowPrivate: isPrivateOverrideEnabled(),
+            })
+          } catch (err: any) {
+            if (err instanceof EgressBlockedError) throw err
+            throw new Error(
+              `Egress resolution failed for ${subscriber.url}: ${err?.message ?? err}`,
+            )
+          }
+      }
 
       try {
-        const response = await fetch(subscriber.url, {
+        const response = await fetchPinnedTarget(resolved, {
           method: 'POST',
-          redirect: 'manual',
           headers: {
             'content-type': 'application/json',
             'x-disciplr-signature': signature,
             'x-disciplr-event': payload.eventType,
             'x-disciplr-event-id': payload.eventId,
-            'x-disciplr-delivery-timestamp': payload.timestamp,
+            'x-disciplr-delivery-timestamp': payload.occurredAt ?? payload.timestamp!,
           },
           body,
-          signal: controller.signal,
+          timeoutMs,
         })
 
-        span.setAttribute('http.status_code', response.status)
+        span.setAttribute('http.status_code', response.statusCode)
 
-        if (response.status >= 300 && response.status < 400) {
-          const location = response.headers.get('location')
+        if (response.statusCode >= 300 && response.statusCode < 400) {
+          const location = response.headers['location']
           const error = new Error(`Webhook redirect refused${location ? `: ${location}` : ''}`)
           span.setStatus({ code: 'ERROR', message: error.message })
           throw error
         }
 
-        if (response.status >= 400) {
-          const error = new Error(`HTTP ${response.status}`)
+        if (response.statusCode >= 400) {
+          const error = new Error(`HTTP ${response.statusCode}`)
           span.setStatus({ code: 'ERROR', message: error.message })
           throw error
         }
 
         span.setStatus({ code: 'OK' })
-        return response.status
+        return response.statusCode
       } finally {
-        clearTimeout(timer)
+        // fetchPinnedTarget consumes the response body and destroys its socket.
       }
     },
   )
@@ -751,16 +841,32 @@ export const dispatchWebhookEvent = async (
       let attempts = 0
       let lastStatusCode: number | undefined
 
-      // ── Egress allowlist check (delivery-time enforcement) ─────────────────
-      if (!isUrlAllowed(subscriber.url)) {
-        const reason = `Webhook URL not permitted: ${subscriber.url}`
+      // ── Egress guard (delivery-time enforcement) ─────────────────
+      // Resolve and validate before any socket is opened. Blocked destinations
+      // are recorded as `egress_blocked` and are not treated as transient
+      // network errors, so they are not retried. The socket is pinned to the
+      // validated IP for every attempt below.
+      let target: EgressTarget
+      try {
+        target = await resolvePublicTarget(subscriber.url, {
+          allowPrivate: isPrivateOverrideEnabled(),
+        })
+      } catch (err: any) {
+        const reason = `egress_blocked: ${
+          err instanceof EgressBlockedError ? err.message : err?.message ?? 'blocked egress target'
+        }`
         await deadLetter(subscriber.id, payload, reason, 0)
         return { subscriberId: subscriber.id, url: subscriber.url, success: false, error: reason, attempts: 0 }
       }
-      if (orgAllowlistHosts.length > 0 && !isUrlAllowed(subscriber.url, orgAllowlistHosts)) {
-        const reason = `Webhook URL not on egress allowlist for org: ${subscriber.url}`
-        await deadLetter(subscriber.id, payload, reason, 0)
-        return { subscriberId: subscriber.id, url: subscriber.url, success: false, error: reason, attempts: 0 }
+
+      // Per-org allowlist is an additional policy layer on top of the egress guard.
+      if (orgAllowlistHosts.length > 0) {
+        const hostname = target.hostname
+        if (!orgAllowlistHosts.some((h) => hostname === h || hostname.endsWith(`.${h}`))) {
+          const reason = `Webhook URL not on egress allowlist for org: ${subscriber.url}`
+          await deadLetter(subscriber.id, payload, reason, 0)
+          return { subscriberId: subscriber.id, url: subscriber.url, success: false, error: reason, attempts: 0 }
+        }
       }
 
       // ── Circuit breaker check ──────────────────────────────
@@ -788,7 +894,7 @@ export const dispatchWebhookEvent = async (
         await retryWithBackoff(
           async () => {
             attempts += 1
-            lastStatusCode = await deliverOnce(subscriber, payload)
+            lastStatusCode = await deliverOnce(subscriber, payload, 10_000, target)
           },
           {
             maxAttempts: 3,
@@ -816,8 +922,6 @@ export const dispatchWebhookEvent = async (
           attempts,
         }
       } catch (err: any) {
-        const latencyMs = Date.now() - deliveryStart
-
         if (isHalfOpenProbe) {
           inFlightProbes.delete(subscriber.id)
         }
@@ -1003,6 +1107,13 @@ export const replayWindow = async (
   const errors: Array<{ eventId: string; error: string }> = []
 
   for (const dl of deadLetters) {
+    const check = await isUrlAllowedForOrg(subscriber.organizationId, subscriber.url)
+    if (!check.allowed) {
+      failureCount++
+      errors.push({ eventId: dl.event_id, error: check.reason ?? 'Webhook URL not permitted' })
+      continue
+    }
+
     try {
       await deliverOnce(subscriber, dl.payload)
       await db('webhook_dead_letters').where({ id: dl.id }).update({ replayed_at: new Date().toISOString() })

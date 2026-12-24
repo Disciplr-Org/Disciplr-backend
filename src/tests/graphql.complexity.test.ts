@@ -1,181 +1,159 @@
-import express from "express";
-import request from "supertest";
-import { errorHandler } from "../middleware/errorHandler.js";
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals'
 import {
-  graphqlRouter,
-  GRAPHQL_MAX_COMPLEXITY,
-  GRAPHQL_MAX_DEPTH,
-} from "../routes/graphql.js";
+  GraphQLInt,
+  GraphQLList,
+  GraphQLObjectType,
+  GraphQLSchema,
+  GraphQLString,
+  parse,
+  validate,
+} from 'graphql'
+import { graphqlCostRule } from '../routes/graphqlCost.js'
 
-describe("GraphQL depth and complexity guards", () => {
-  const buildApp = () => {
-    const app = express();
-    app.use(express.json());
-    app.use("/api/graphql", graphqlRouter);
-    app.use(errorHandler);
-    return app;
-  };
+const ValidationType = new GraphQLObjectType({
+  name: 'Validation',
+  fields: { id: { type: GraphQLString } },
+})
 
-  it("rejects a query that exceeds the max depth", async () => {
-    const app = buildApp();
+const MilestoneType = new GraphQLObjectType({
+  name: 'Milestone',
+  fields: { validations: { type: new GraphQLList(ValidationType) } },
+})
 
-    const overDepthQuery = `
+const VaultType = new GraphQLObjectType({
+  name: 'Vault',
+  fields: { milestones: { type: new GraphQLList(MilestoneType) } },
+})
+
+const VaultEdgeType = new GraphQLObjectType({
+  name: 'VaultEdge',
+  fields: { node: { type: VaultType } },
+})
+
+const VaultConnectionType = new GraphQLObjectType({
+  name: 'VaultConnection',
+  fields: { edges: { type: new GraphQLList(VaultEdgeType) } },
+})
+
+const QueryType = new GraphQLObjectType({
+  name: 'Query',
+  fields: {
+    vaults: {
+      type: VaultConnectionType,
+      args: { limit: { type: GraphQLInt } },
+    },
+    vault: {
+      type: VaultType,
+      args: { id: { type: GraphQLString } },
+    },
+  },
+})
+
+const schema = new GraphQLSchema({ query: QueryType })
+const savedEnvironment = {
+  nodeEnv: process.env.NODE_ENV,
+  maxCost: process.env.GRAPHQL_MAX_COST,
+  maxAliases: process.env.GRAPHQL_MAX_ALIASES,
+  maxRootFields: process.env.GRAPHQL_MAX_ROOT_FIELDS,
+  introspection: process.env.GRAPHQL_INTROSPECTION,
+}
+
+const validateQuery = (source: string) => validate(schema, parse(source), [graphqlCostRule])
+
+beforeEach(() => {
+  process.env.NODE_ENV = 'test'
+  delete process.env.GRAPHQL_MAX_COST
+  delete process.env.GRAPHQL_MAX_ALIASES
+  delete process.env.GRAPHQL_MAX_ROOT_FIELDS
+  delete process.env.GRAPHQL_INTROSPECTION
+})
+
+afterEach(() => {
+  if (savedEnvironment.nodeEnv === undefined) delete process.env.NODE_ENV
+  else process.env.NODE_ENV = savedEnvironment.nodeEnv
+  if (savedEnvironment.maxCost === undefined) delete process.env.GRAPHQL_MAX_COST
+  else process.env.GRAPHQL_MAX_COST = savedEnvironment.maxCost
+  if (savedEnvironment.maxAliases === undefined) delete process.env.GRAPHQL_MAX_ALIASES
+  else process.env.GRAPHQL_MAX_ALIASES = savedEnvironment.maxAliases
+  if (savedEnvironment.maxRootFields === undefined) delete process.env.GRAPHQL_MAX_ROOT_FIELDS
+  else process.env.GRAPHQL_MAX_ROOT_FIELDS = savedEnvironment.maxRootFields
+  if (savedEnvironment.introspection === undefined) delete process.env.GRAPHQL_INTROSPECTION
+  else process.env.GRAPHQL_INTROSPECTION = savedEnvironment.introspection
+})
+
+describe('GraphQL complexity validation', () => {
+  it('allows a normal vaults query with limit 20', () => {
+    process.env.NODE_ENV = 'test'
+
+    const errors = validateQuery(`
       query {
-        viewer {
-          stats {
-            __typename {
-              __typename {
-                __typename
-              }
-            }
-          }
+        vaults(limit: 20) { edges { node { id } } }
+      }
+    `)
+
+    expect(errors).toHaveLength(0)
+  })
+
+  it('rejects queries with more than 10 aliased fields in a selection set', () => {
+    process.env.NODE_ENV = 'test'
+    const aliases = Array.from({ length: 15 }, (_, index) =>
+      `id${index}: id`,
+    ).join('\n')
+
+    const errors = validateQuery(`query { vault(id: "vault-1") { ${aliases} } }`)
+
+    expect(errors[0]?.extensions.code).toBe('QUERY_TOO_COMPLEX')
+  })
+
+  it('rejects list queries whose nested cost exceeds the configured budget', () => {
+    const errors = validateQuery(`
+      query {
+        vaults(limit: 100) {
+          edges { node { milestones { validations { id } } } }
         }
       }
-    `;
+    `)
 
-    const res = await request(app)
-      .post("/api/graphql")
-      .send({ query: overDepthQuery });
+    expect(errors[0]?.extensions.code).toBe('QUERY_TOO_COMPLEX')
+  })
 
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe("BAD_REQUEST");
-    expect(res.body.error.message).toContain(
-      `maximum allowed depth of ${GRAPHQL_MAX_DEPTH}`,
-    );
-    expect(res.body.error.details).toMatchObject({
-      limitType: "depth",
-      maxAllowed: GRAPHQL_MAX_DEPTH,
-    });
-    expect(res.body.error.details.actual).toBeGreaterThan(GRAPHQL_MAX_DEPTH);
-  });
+  it('uses the configured query cost budget', () => {
+    process.env.GRAPHQL_MAX_COST = '10'
 
-  it("rejects a query that exceeds the complexity budget", async () => {
-    const app = buildApp();
-
-    const overComplexQuery = `
+    const errors = validateQuery(`
       query {
-        first: viewer { id name stats { score rank } }
-        second: viewer { id name stats { score rank } }
-        metrics { uptime status }
+        vaults(limit: 20) { edges { node { id } } }
       }
-    `;
+    `)
 
-    const res = await request(app)
-      .post("/api/graphql")
-      .send({ query: overComplexQuery });
+    expect(errors[0]?.extensions.code).toBe('QUERY_TOO_COMPLEX')
+  })
 
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe("BAD_REQUEST");
-    expect(res.body.error.message).toContain(
-      `maximum allowed complexity of ${GRAPHQL_MAX_COMPLEXITY}`,
-    );
-    expect(res.body.error.details).toMatchObject({
-      limitType: "complexity",
-      maxAllowed: GRAPHQL_MAX_COMPLEXITY,
-    });
-    expect(res.body.error.details.actual).toBeGreaterThan(
-      GRAPHQL_MAX_COMPLEXITY,
-    );
-  });
+  it('rejects queries exceeding the root-field cap', () => {
+    process.env.NODE_ENV = 'test'
+    const fields = Array.from({ length: 11 }, (_, index) =>
+      `vault${index}: vault(id: "vault-${index}") { id }`,
+    ).join('\n')
 
-  it("accepts a normal query within the configured limits", async () => {
-    const app = buildApp();
+    const errors = validateQuery(`query { ${fields} }`)
 
-    const validQuery = `
-      query {
-        viewer {
-          id
-          name
-          stats {
-            score
-            rank
-          }
-        }
-        metrics {
-          status
-        }
-      }
-    `;
+    expect(errors[0]?.extensions.code).toBe('QUERY_TOO_COMPLEX')
+  })
 
-    const res = await request(app)
-      .post("/api/graphql")
-      .send({ query: validQuery });
+  it('blocks introspection in production unless explicitly enabled', () => {
+    process.env.NODE_ENV = 'production'
 
-    expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({
-      viewer: {
-        id: "viewer-1",
-        name: "Disciplr Demo",
-        stats: {
-          score: 42,
-          rank: "gold",
-        },
-      },
-      metrics: {
-        status: "ok",
-      },
-    });
-  });
+    const errors = validateQuery('{ __schema { queryType { name } } }')
 
-  it("accepts a boundary-valid query at the exact complexity limit", async () => {
-    const app = buildApp();
+    expect(errors[0]?.extensions.code).toBe('GRAPHQL_INTROSPECTION_DISABLED')
+  })
 
-    const boundaryQuery = `
-      query {
-        viewer {
-          id
-          name
-          stats {
-            score
-            rank
-            __typename
-          }
-        }
-        metrics {
-          uptime
-          status
-          __typename
-        }
-        __typename
-      }
-    `;
+  it('allows introspection in production when explicitly enabled', () => {
+    process.env.NODE_ENV = 'production'
+    process.env.GRAPHQL_INTROSPECTION = 'true'
 
-    const res = await request(app)
-      .post("/api/graphql")
-      .send({ query: boundaryQuery });
+    const errors = validateQuery('{ __schema { queryType { name } } }')
 
-    expect(res.status).toBe(200);
-    expect(res.body.extensions.limits).toEqual({
-      depth: GRAPHQL_MAX_DEPTH,
-      complexity: GRAPHQL_MAX_COMPLEXITY,
-    });
-    expect(res.body.data.__typename).toBe("Query");
-    expect(res.body.data.viewer.stats.__typename).toBe("ViewerStats");
-    expect(res.body.data.metrics.__typename).toBe("Metrics");
-  });
-
-  it("allows lightweight introspection via __typename within limits", async () => {
-    const app = buildApp();
-
-    const introspectionQuery = `
-      query {
-        __typename
-        viewer {
-          __typename
-        }
-      }
-    `;
-
-    const res = await request(app)
-      .post("/api/graphql")
-      .send({ query: introspectionQuery });
-
-    expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({
-      __typename: "Query",
-      viewer: {
-        __typename: "Viewer",
-      },
-    });
-  });
-});
+    expect(errors).toHaveLength(0)
+  })
+})

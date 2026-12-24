@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { getEnv, type Env } from '../config/env.js'
 import { TransactionETLService } from '../services/transactionETL.js'
-import type { ETLBatchResult, ETLConfig } from '../types/transactions.js'
+import type { ETLConfig } from '../types/transactions.js'
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 30_000
 

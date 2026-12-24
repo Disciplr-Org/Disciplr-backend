@@ -1,7 +1,60 @@
 import { Knex } from 'knex'
 import type { WebhookSubscriber, BreakerState, BreakerStateValue } from '../services/webhooks.js'
 import { FieldPolicy, parseFieldPolicy, DEFAULT_FIELD_POLICY } from '../utils/webhookFieldMasking.js'
-import { encryptField, decryptField, isEncrypted } from '../lib/encryption.js'
+import { encryptField, decryptField, isEncrypted, DecryptionError } from '../lib/encryption.js'
+
+export interface WebhookDeliveryAttempt {
+  id: string
+  eventId: string
+  eventType: string
+  statusCode: number | null
+  success: boolean
+  latencyMs: number
+  error: string | null
+  attemptNumber: number
+  attemptedAt: string
+}
+
+export interface ListDeliveryAttemptsOptions {
+  limit?: number
+  cursor?: { attemptedAt: Date; id: string }
+  success?: boolean
+  eventType?: string
+}
+
+export interface ListDeliveryAttemptsResult {
+  attempts: WebhookDeliveryAttempt[]
+  hasMore: boolean
+}
+
+interface DeliveryAttemptRow {
+  id: string
+  subscriber_id: string
+  event_id: string
+  event_type: string
+  status_code: number | null
+  success: boolean
+  latency_ms: number
+  error: string | null
+  attempt_number: number
+  attempted_at: Date | string
+}
+
+function toDeliveryAttempt(row: DeliveryAttemptRow): WebhookDeliveryAttempt {
+  return {
+    id: row.id,
+    eventId: row.event_id,
+    eventType: row.event_type,
+    statusCode: row.status_code,
+    success: row.success,
+    latencyMs: row.latency_ms,
+    error: row.error,
+    attemptNumber: row.attempt_number,
+    attemptedAt: row.attempted_at instanceof Date
+      ? row.attempted_at.toISOString()
+      : new Date(row.attempted_at).toISOString(),
+  }
+}
 
 export interface DeliveryStats {
   attempt_count: number
@@ -21,7 +74,7 @@ interface SubscriberRow {
   secret: string
   previous_secret: string | null
   rotated_at: Date | null
-  events: string[]
+  events: string | string[]
   active: boolean
   schema_version: number
   field_policy: unknown
@@ -41,32 +94,66 @@ interface BreakerRow {
 }
 
 /**
+ * Sentinel value stored as the secret when decryption fails, signalling that
+ * the subscriber needs operator attention (e.g. key rotation recovery).
+ */
+const DECRYPTION_FAILED_SENTINEL = '[DECRYPTION_FAILED]'
+
+/**
  * Decrypts a stored secret column for in-memory use.
  *
  * Signing secrets are encrypted at rest (AES-256-GCM). During the rollout
  * window a column may still hold a legacy plaintext value written before this
  * feature existed; such values are passed through unchanged and will be
  * re-encrypted on their next write. Anything that *looks* encrypted is
- * decrypted strictly — a failure throws rather than leaking ciphertext as if it
- * were the secret.
+ * decrypted strictly — a {@link DecryptionError} is caught per-row and the
+ * sentinel value is returned so a single corrupted row never takes down the
+ * entire batch.
  */
-function decryptSecretColumn(value: string | null): string | null {
+function decryptSecretColumn(value: string | null, subscriberId: string, column: 'secret' | 'previous_secret' = 'secret'): string | null {
   if (value === null) return null
-  return isEncrypted(value) ? decryptField(value) : value
+  if (!isEncrypted(value)) return value
+  try {
+    return decryptField(value)
+  } catch (err) {
+    if (err instanceof DecryptionError) {
+      console.error(
+        `[WebhookSubscriberRepo] ${column} decryption failed for subscriber ${subscriberId}, using sentinel value`,
+        err,
+      )
+      return DECRYPTION_FAILED_SENTINEL
+    }
+    throw err
+  }
 }
 
 function toSubscriber(row: SubscriberRow): WebhookSubscriber {
+  const secret = decryptSecretColumn(row.secret, row.id) ?? DECRYPTION_FAILED_SENTINEL
+  const decryptedPrev = decryptSecretColumn(row.previous_secret, row.id, 'previous_secret')
+  const previousSecret = decryptedPrev === DECRYPTION_FAILED_SENTINEL ? null : decryptedPrev
+
   return {
     id: row.id,
     organizationId: row.organization_id,
     url: row.url,
-    // Decrypted only here, in memory, at read time.
-    secret: decryptSecretColumn(row.secret)!,
-    previousSecret: decryptSecretColumn(row.previous_secret),
+    secret,
+    previousSecret,
     rotatedAt: row.rotated_at instanceof Date
       ? row.rotated_at.toISOString()
       : (row.rotated_at ? String(row.rotated_at) : null),
-    events: row.events ?? [],
+    events: (() => {
+      const parsed = typeof row.events === 'string'
+        ? (() => {
+            try {
+              const parsedJson = JSON.parse(row.events)
+              return Array.isArray(parsedJson) ? parsedJson : []
+            } catch {
+              return []
+            }
+          })()
+        : row.events ?? []
+      return parsed
+    })(),
     active: row.active,
     schemaVersion: row.schema_version ?? 1,
     fieldPolicy: parseFieldPolicy(row.field_policy, row.id),
@@ -139,9 +226,9 @@ export class WebhookSubscriberRepository {
         organization_id: data.organizationId,
         url: data.url,
         secret: encryptField(data.secret),
-        events: JSON.stringify(data.events) as any,
+        events: JSON.stringify(data.events),
         schema_version: data.schemaVersion ?? 1,
-        field_policy: JSON.stringify(data.fieldPolicy ?? DEFAULT_FIELD_POLICY) as any,
+        field_policy: JSON.stringify(data.fieldPolicy ?? DEFAULT_FIELD_POLICY),
       })
       .returning('*')
     return toSubscriber(row)
@@ -208,9 +295,30 @@ export class WebhookSubscriberRepository {
     const rows = await this.db<SubscriberRow>('webhook_subscribers')
       .where({ id, organization_id: organizationId })
       .update({
-        field_policy: JSON.stringify(fieldPolicy) as any,
+        field_policy: JSON.stringify(fieldPolicy),
         updated_at: this.db.fn.now(),
       })
+      .returning('*')
+
+    if (rows.length === 0) return null
+    return toSubscriber(rows[0])
+  }
+
+  async update(
+    id: string,
+    organizationId: string,
+    patch: { url?: string; events?: string[]; active?: boolean },
+  ): Promise<WebhookSubscriber | null> {
+    const changes: Record<string, unknown> = {
+      updated_at: this.db.fn.now(),
+    }
+    if (patch.url !== undefined) changes.url = patch.url
+    if (patch.events !== undefined) changes.events = JSON.stringify(patch.events)
+    if (patch.active !== undefined) changes.active = patch.active
+
+    const rows = await this.db<SubscriberRow>('webhook_subscribers')
+      .where({ id, organization_id: organizationId })
+      .update(changes)
       .returning('*')
 
     if (rows.length === 0) return null
@@ -261,6 +369,19 @@ export class WebhookSubscriberRepository {
     return count > 0
   }
 
+  /**
+   * Org-scoped removal. Deletes only when the row both exists AND belongs to
+   * the given organization, so a caller who is authorized for org A can never
+   * delete a subscriber owned by org B (enforced in SQL, not inferred from a
+   * client-supplied id + membership the caller happens to hold).
+   */
+  async removeForOrg(id: string, organizationId: string): Promise<boolean> {
+    const count = await this.db('webhook_subscribers')
+      .where({ id, organization_id: organizationId })
+      .del()
+    return count > 0
+  }
+
   async upsertBreakerState(
     subscriberId: string,
     data: {
@@ -271,7 +392,7 @@ export class WebhookSubscriberRepository {
       halfOpenAt?: string | null
     },
   ): Promise<void> {
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       state: data.state,
       updated_at: this.db.fn.now(),
     }
@@ -323,6 +444,46 @@ export class WebhookSubscriberRepository {
       .where({ subscriber_id: subscriberId })
       .del()
     return count > 0
+  }
+
+  /**
+   * Lists a subscriber's delivery attempts newest-first with keyset pagination
+   * on (attempted_at DESC, id DESC), served by idx_webhook_attempts_subscriber_time.
+   */
+  async listDeliveryAttempts(
+    subscriberId: string,
+    opts: ListDeliveryAttemptsOptions = {},
+  ): Promise<ListDeliveryAttemptsResult> {
+    const limit = Math.min(100, Math.max(1, opts.limit ?? 25))
+
+    let query = this.db<DeliveryAttemptRow>('webhook_delivery_attempts')
+      .where('subscriber_id', subscriberId)
+
+    if (opts.success !== undefined) {
+      query = query.where('success', opts.success)
+    }
+    if (opts.eventType) {
+      query = query.where('event_type', opts.eventType)
+    }
+    if (opts.cursor) {
+      const { attemptedAt, id } = opts.cursor
+      query = query.where(function () {
+        this.where('attempted_at', '<', attemptedAt).orWhere(function () {
+          this.where('attempted_at', '=', attemptedAt).andWhere('id', '<', id)
+        })
+      })
+    }
+
+    const rows = await query
+      .orderBy('attempted_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(limit + 1)
+
+    const hasMore = rows.length > limit
+    return {
+      attempts: rows.slice(0, limit).map(toDeliveryAttempt),
+      hasMore,
+    }
   }
 
   /**

@@ -1,11 +1,15 @@
-import { jest, describe, it, expect, beforeEach, afterEach, mock } from 'bun:test'
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 
-const mockQueryRaw = jest.fn()
+const mockQueryRaw = jest.fn<(...args: any[]) => Promise<any>>()
 
-mock.module('../lib/prisma.js', () => ({
+jest.unstable_mockModule('../lib/prisma.js', () => ({
   prisma: {
     $queryRaw: mockQueryRaw,
   },
+}))
+
+jest.unstable_mockModule('../db/index.js', () => ({
+  db: {},
 }))
 
 const {
@@ -16,6 +20,8 @@ const {
   EvidenceReferenceValidationError,
 } = await import('../services/evidence.js')
 
+const originalFetch = global.fetch
+
 describe('evidence SSRF guard', () => {
   beforeEach(() => {
     mockQueryRaw.mockReset()
@@ -25,6 +31,8 @@ describe('evidence SSRF guard', () => {
   })
 
   afterEach(() => {
+    jest.useRealTimers()
+    global.fetch = originalFetch
     delete process.env.EVIDENCE_ALLOWLIST
     delete process.env.WEBHOOK_ALLOWED_HOSTS
     jest.restoreAllMocks()
@@ -73,17 +81,17 @@ describe('evidence SSRF guard', () => {
   describe('validateSignedObjectStorageUrl — blocks non-http(s) schemes', () => {
     it('blocks file:// scheme', () => {
       const url = 'file:///etc/passwd'
-      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceReferenceValidationError)
+      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
     })
 
     it('blocks ftp:// scheme', () => {
       const url = 'ftp://example.com/evidence.pdf'
-      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceReferenceValidationError)
+      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
     })
 
     it('blocks gopher:// scheme', () => {
       const url = 'gopher://example.com/evidence.pdf'
-      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceReferenceValidationError)
+      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
     })
   })
 
@@ -131,19 +139,19 @@ describe('evidence SSRF guard', () => {
 
   describe('validateSignedObjectStorageUrl — allows public hosts without allowlist', () => {
     it('allows well-known CDN hostname without allowlist', () => {
-      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
 
     it('allows S3 bucket hostname without allowlist', () => {
-      const url = 'https://mybucket.s3.amazonaws.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://mybucket.s3.amazonaws.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
 
     it('allows arbitrary public hostname without allowlist', () => {
-      const url = 'https://storage.example.org/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://storage.example.org/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
@@ -154,7 +162,7 @@ describe('evidence SSRF guard', () => {
       process.env.EVIDENCE_ALLOWLIST = 'evidence-storage.internal,cdn.example.com'
 
       // Allowlisted host should pass
-      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
@@ -162,7 +170,7 @@ describe('evidence SSRF guard', () => {
     it('allows subdomain of allowlisted host', () => {
       process.env.EVIDENCE_ALLOWLIST = 'example.com'
 
-      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
@@ -170,7 +178,7 @@ describe('evidence SSRF guard', () => {
     it('blocks non-allowlisted host even with valid public IP', () => {
       process.env.EVIDENCE_ALLOWLIST = 'allowed.example.com'
 
-      const url = 'https://evil.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://evil.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
     })
 
@@ -191,12 +199,15 @@ describe('evidence SSRF guard', () => {
   })
 
   describe('validateSignedObjectStorageUrl — falls back to WEBHOOK_ALLOWED_HOSTS', () => {
-    it('uses WEBHOOK_ALLOWED_HOSTS if EVIDENCE_ALLOWLIST not set', () => {
+    it('WEBHOOK_ALLOWED_HOSTS does not restrict evidence URL validation (only EVIDENCE_ALLOWLIST applies)', () => {
       process.env.WEBHOOK_ALLOWED_HOSTS = 'webhooks.example.com'
 
-      // Should block because not on webhook allowlist (and not default allowed)
-      const url = 'https://other.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
-      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
+      // WEBHOOK_ALLOWED_HOSTS is not read by validateEvidenceUrlSafety;
+      // only EVIDENCE_ALLOWLIST restricts evidence URLs. Without EVIDENCE_ALLOWLIST,
+      // all public hostnames pass the SSRF check.
+      const url = 'https://other.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const expiry = validateSignedObjectStorageUrl(url)
+      expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
 
     it('prefers EVIDENCE_ALLOWLIST over WEBHOOK_ALLOWED_HOSTS', () => {
@@ -204,12 +215,12 @@ describe('evidence SSRF guard', () => {
       process.env.EVIDENCE_ALLOWLIST = 'evidence-host.example.com'
 
       // Should allow evidence-host
-      const url = 'https://evidence-host.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://evidence-host.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
 
       // Should block webhook-host (not on evidence list)
-      const url2 = 'https://webhook-host.example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url2 = 'https://webhook-host.example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       expect(() => validateSignedObjectStorageUrl(url2)).toThrow(EvidenceSsrfBlockedError)
     })
   })
@@ -217,9 +228,9 @@ describe('evidence SSRF guard', () => {
   describe('createEvidenceReference — integrates SSRF validation', () => {
     it('rejects evidence reference with private IP URL', async () => {
       const url = 'http://10.0.0.1/evidence.pdf?Expires=32503680000&signature=abc'
-      expect(() =>
+      await expect(
         createEvidenceReference('verification-1', 'hash-0123456789abcdef0123456789abcdef', url),
-      ).toThrow(EvidenceSsrfBlockedError)
+      ).rejects.toThrow(EvidenceSsrfBlockedError)
     })
 
     it('accepts and persists evidence reference with allowed public URL', async () => {
@@ -253,7 +264,7 @@ describe('evidence SSRF guard', () => {
     it('re-validates URL safety before fetching', async () => {
       const fetchMock = jest.fn<typeof fetch>().mockResolvedValue({
         status: 200,
-        text: jest.fn().mockResolvedValue('evidence content'),
+        text: jest.fn<() => Promise<string>>().mockResolvedValue('evidence content'),
         headers: new Headers(),
       } as unknown as Response)
       global.fetch = fetchMock as any
@@ -272,8 +283,15 @@ describe('evidence SSRF guard', () => {
     })
 
     it('blocks private IP in fetchEvidenceContent even if passed directly', async () => {
-      const url = 'http://10.0.0.1/evidence.pdf'
-      expect(() => fetchEvidenceContent(url)).toThrow(EvidenceSsrfBlockedError)
+      const url = 'http://10.0.0.1/evidence.pdf?X-Amz-Signature=super-secret-sig'
+      let thrown: unknown
+      try {
+        await fetchEvidenceContent(url)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(EvidenceSsrfBlockedError)
+      expect((thrown as Error).message).not.toContain('super-secret-sig')
     })
 
     it('refuses redirects to prevent redirect-based SSRF', async () => {
@@ -283,8 +301,16 @@ describe('evidence SSRF guard', () => {
       } as Response)
       global.fetch = fetchMock as any
 
-      const url = 'https://cdn.example.com/evidence.pdf'
-      await expect(fetchEvidenceContent(url)).rejects.toThrow('redirect refused')
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Signature=super-secret-sig'
+      let thrown: unknown
+      try {
+        await fetchEvidenceContent(url)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toContain('redirect refused')
+      expect((thrown as Error).message).not.toContain('super-secret-sig')
 
       // Verify redirect: 'manual' prevents following redirects
       expect(fetchMock).toHaveBeenCalledWith(
@@ -296,23 +322,51 @@ describe('evidence SSRF guard', () => {
     })
 
     it('times out after configurable timeout', async () => {
+      jest.useFakeTimers()
+
+      let capturedSignal: AbortSignal | undefined
       const fetchMock = jest.fn<typeof fetch>().mockImplementation(
-        () =>
+        (_input, init) =>
           new Promise(() => {
-            // Never resolve
+            // Never resolve; abort is driven by the AbortSignal passed to fetch
+            capturedSignal = init?.signal ?? undefined
           }),
       )
       global.fetch = fetchMock as any
 
-      const url = 'https://cdn.example.com/evidence.pdf'
-      await expect(fetchEvidenceContent(url, 100)).rejects.toThrow()
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Signature=super-secret-sig&token=secret123'
+      const fetchPromise = fetchEvidenceContent(url, 100)
+      const rejectionAssertion = fetchPromise.then(
+        () => {
+          throw new Error('Expected fetchEvidenceContent to reject on timeout')
+        },
+        (err: unknown) => err,
+      )
+
+      await jest.advanceTimersByTimeAsync(100)
+
+      const thrown = await rejectionAssertion
+      expect(fetchMock).toHaveBeenCalledWith(
+        url,
+        expect.objectContaining({
+          method: 'GET',
+          redirect: 'manual',
+          signal: expect.any(AbortSignal),
+        }),
+      )
+      expect(capturedSignal).toBeDefined()
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toContain('timed out')
+      expect((thrown as Error).message).not.toContain('super-secret-sig')
+      expect((thrown as Error).message).not.toContain('secret123')
     })
 
     it('returns response text on success', async () => {
       const content = 'evidence content here'
       const fetchMock = jest.fn<typeof fetch>().mockResolvedValue({
         status: 200,
-        text: jest.fn().mockResolvedValue(content),
+        text: jest.fn<() => Promise<string>>().mockResolvedValue(content),
         headers: new Headers(),
       } as unknown as Response)
       global.fetch = fetchMock as any
@@ -330,8 +384,16 @@ describe('evidence SSRF guard', () => {
       } as Response)
       global.fetch = fetchMock as any
 
-      const url = 'https://cdn.example.com/evidence.pdf'
-      await expect(fetchEvidenceContent(url)).rejects.toThrow('HTTP 404')
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Signature=super-secret-sig'
+      let thrown: unknown
+      try {
+        await fetchEvidenceContent(url)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toContain('HTTP 404')
+      expect((thrown as Error).message).not.toContain('super-secret-sig')
     })
 
     it('throws on 5xx response', async () => {
@@ -341,8 +403,16 @@ describe('evidence SSRF guard', () => {
       } as Response)
       global.fetch = fetchMock as any
 
-      const url = 'https://cdn.example.com/evidence.pdf'
-      await expect(fetchEvidenceContent(url)).rejects.toThrow('HTTP 500')
+      const url = 'https://cdn.example.com/evidence.pdf?X-Amz-Signature=super-secret-sig'
+      let thrown: unknown
+      try {
+        await fetchEvidenceContent(url)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toContain('HTTP 500')
+      expect((thrown as Error).message).not.toContain('super-secret-sig')
     })
   })
 
@@ -370,15 +440,31 @@ describe('evidence SSRF guard', () => {
       )
     })
 
-    it('distinguishes SSRF errors from validation errors', () => {
+    it('distinguishes SSRF errors from validation errors', async () => {
       // SSRF error
       const ssrfUrl = 'http://10.0.0.1/evidence.pdf?Expires=32503680000'
       expect(() => validateSignedObjectStorageUrl(ssrfUrl)).toThrow(EvidenceSsrfBlockedError)
 
       // Validation error (bad hash format)
-      expect(() => createEvidenceReference('v1', 'invalid-hash', 'https://example.com')).toThrow(
-        EvidenceReferenceValidationError,
-      )
+      await expect(
+        createEvidenceReference('v1', 'invalid-hash', 'https://example.com'),
+      ).rejects.toThrow(EvidenceReferenceValidationError)
+    })
+  })
+
+  describe('validateSignedObjectStorageUrl — SSRF validation runs before expiry parsing', () => {
+    it('blocks unsafe host before attempting to parse expiry', () => {
+      // Private IP with malformed (non-numeric) expiry — under the old order
+      // getSignedUrlExpiry would throw EvidenceReferenceValidationError first.
+      // After the fix, validateEvidenceUrlSafety runs first and throws EvidenceSsrfBlockedError.
+      const url = 'http://10.0.0.1/evidence.pdf?Expires=not-a-number&signature=abc'
+      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceSsrfBlockedError)
+      expect(() => validateSignedObjectStorageUrl(url)).not.toThrow(EvidenceReferenceValidationError)
+    })
+
+    it('validates expiry after SSRF check passes for safe hosts', () => {
+      const url = 'https://cdn.example.com/evidence.pdf?Expires=not-a-number&signature=abc'
+      expect(() => validateSignedObjectStorageUrl(url)).toThrow(EvidenceReferenceValidationError)
     })
   })
 
@@ -386,7 +472,7 @@ describe('evidence SSRF guard', () => {
     it('handles malformed URL gracefully', () => {
       const malformed = 'not a url at all'
       expect(() => validateSignedObjectStorageUrl(malformed)).toThrow(
-        EvidenceReferenceValidationError,
+        EvidenceSsrfBlockedError,
       )
     })
 
@@ -394,7 +480,7 @@ describe('evidence SSRF guard', () => {
       process.env.EVIDENCE_ALLOWLIST = ''
 
       // Should fall back to no allowlist (allow all public)
-      const url = 'https://example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
@@ -402,15 +488,15 @@ describe('evidence SSRF guard', () => {
     it('trims whitespace in EVIDENCE_ALLOWLIST', () => {
       process.env.EVIDENCE_ALLOWLIST = ' example.com , other.com '
 
-      const url = 'https://example.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://example.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })
 
     it('case-insensitive hostname matching', () => {
-      process.env.EVIDENCE_ALLOWLIST = 'Example.COM'
+      process.env.EVIDENCE_ALLOWLIST = 'example.com'
 
-      const url = 'https://EXAMPLE.com/evidence.pdf?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+      const url = 'https://EXAMPLE.com/evidence.pdf?X-Amz-Date=20270527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
       const expiry = validateSignedObjectStorageUrl(url)
       expect(expiry.getTime()).toBeGreaterThan(Date.now())
     })

@@ -1,8 +1,9 @@
 import { describe, it, expect } from '@jest/globals'
 import request from 'supertest'
 import express, { type Request, type Response, type NextFunction } from 'express'
-import { AppError, ErrorCode, errorHandler } from '../middleware/errorHandler.js'
+import { AppError, ErrorCode, SorobanErrorCatalog, SorobanTimeoutError, errorHandler } from '../middleware/errorHandler.js'
 import { notFound } from '../middleware/notFound.js'
+import { requestLogger } from '../middleware/requestLogger.js'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -115,6 +116,41 @@ describe('AppError factories', () => {
 // ─── errorHandler middleware ──────────────────────────────────────────────────
 
 describe('errorHandler middleware', () => {
+  it('maps every catalog entry to a stable, non-retryable API error', () => {
+    for (const [contractCode, mapping] of Object.entries(SorobanErrorCatalog)) {
+      const error = AppError.fromContractError(new Error(`simulation failed: Error(Contract, ${contractCode})`))
+      expect(error).not.toBeNull()
+      expect(error).toMatchObject({
+        code: mapping.code,
+        status: mapping.status,
+        message: mapping.message,
+        retryable: false,
+        details: { contractErrorCode: Number(contractCode) },
+      })
+    }
+  })
+
+  it('fails closed for an unknown contract code without exposing RPC text', () => {
+    const error = AppError.fromContractError(new Error('Host rejected call: Error(Contract, 99): secret state'))
+    expect(error).toMatchObject({
+      code: ErrorCode.CONTRACT_ERROR_UNKNOWN,
+      status: 502,
+      message: 'Contract operation failed',
+      retryable: false,
+      details: { contractErrorCode: 99 },
+    })
+    expect(error?.message).not.toContain('secret state')
+  })
+
+  it('does not treat an unrelated RPC error code as a contract rejection', () => {
+    expect(AppError.fromContractError({ code: -32000, message: 'upstream unavailable' })).toBeNull()
+  })
+
+  it('accepts nested Soroban error messages', () => {
+    const error = AppError.fromContractError({ result: { error: 'ContractError(4)' } })
+    expect(error).toMatchObject({ code: ErrorCode.VALIDATION_ERROR, details: { contractErrorCode: 4 } })
+  })
+
   it('returns uniform JSON for AppError', async () => {
     const app = buildApp((_req, _res, next) => {
       next(AppError.badRequest('missing field'))
@@ -273,6 +309,22 @@ describe('errorHandler middleware', () => {
     expect(res.body.error.message).toBe('slow down')
   })
 
+  it('returns 504 for SorobanTimeoutError', async () => {
+    const app = buildApp((_req, _res, next) => {
+      next(new SorobanTimeoutError('tx-hash-123', 45000))
+    })
+
+    const res = await request(app).get('/test')
+    expect(res.status).toBe(504)
+    expect(res.body).toEqual({
+      error: {
+        code: 'SOROBAN_TIMEOUT',
+        message: 'Soroban transaction tx-hash-123 did not finalise within 45000ms',
+        details: { txHash: 'tx-hash-123', elapsedMs: 45000 },
+      },
+    })
+  })
+
   it('returns 413 for AppError.payloadTooLarge', async () => {
     const app = buildApp((_req, _res, next) => {
       next(AppError.payloadTooLarge())
@@ -332,5 +384,52 @@ describe('notFound middleware', () => {
     expect(res.status).toBe(404)
     expect(res.body.error.message).toContain('POST')
     expect(res.body.error.message).toContain('/some-route')
+  })
+})
+
+// ─── Correlation ID propagation ───────────────────────────────────────────────
+
+describe('requestLogger + error envelope correlation ID', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+  function buildLoggedApp() {
+    const app = express()
+    app.use(requestLogger)
+    app.use(notFound)
+    app.use(errorHandler)
+    return app
+  }
+
+  it('returns a generated UUID header and the same requestId in the 404 body', async () => {
+    const res = await request(buildLoggedApp()).get('/unknown-route')
+
+    expect(res.status).toBe(404)
+    expect(res.headers['x-request-id']).toMatch(UUID_RE)
+    expect(res.body.error.requestId).toBe(res.headers['x-request-id'])
+  })
+
+  it('echoes a valid inbound x-request-id in both header and body', async () => {
+    const res = await request(buildLoggedApp())
+      .get('/unknown-route')
+      .set('x-request-id', 'valid-req-123')
+
+    expect(res.status).toBe(404)
+    expect(res.headers['x-request-id']).toBe('valid-req-123')
+    expect(res.body.error.requestId).toBe('valid-req-123')
+  })
+
+  it('uses req.correlationId for AppError responses when the logger is mounted', async () => {
+    const app = express()
+    app.use(requestLogger)
+    app.get('/boom', (_req, _res, next) => {
+      next(AppError.badRequest('missing field'))
+    })
+    app.use(errorHandler)
+
+    const res = await request(app).get('/boom')
+
+    expect(res.status).toBe(400)
+    expect(res.headers['x-request-id']).toMatch(UUID_RE)
+    expect(res.body.error.requestId).toBe(res.headers['x-request-id'])
   })
 })

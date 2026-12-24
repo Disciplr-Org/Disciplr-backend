@@ -1,16 +1,11 @@
 import { Router, Request, Response, NextFunction } from 'express'
+import { z } from 'zod'
 import { requireAdmin } from '../middleware/rbac.js'
 import { queryParser } from '../middleware/queryParser.js'
 import { authenticate } from '../middleware/auth.js'
 import { metricsRateLimiter } from '../middleware/rateLimiter.js'
 import { requireStepUp } from '../middleware/stepUp.js'
-import {
-  requireConfirmationToken,
-  issueConfirmationToken,
-  approveConfirmationToken,
-  isDualControlRequired,
-  VALID_DESTRUCTIVE_ACTIONS,
-} from '../middleware/confirmationToken.js'
+import { requireConfirmationToken, issueConfirmationToken, approveConfirmationToken, VALID_DESTRUCTIVE_ACTIONS } from '../middleware/confirmationToken.js'
 import { UserRole, UserStatus } from '../types/user.js'
 import { userService, DeleteResult } from '../services/user.service.js'
 import { forceRevokeUserSessions } from '../services/session.js'
@@ -23,19 +18,12 @@ import {
 } from '../lib/audit-logs.js'
 import { cancelVaultById } from '../services/vaultStore.js'
 import { getDBHealthMetrics, getSlowQueryBuffer } from '../services/dbMetrics.js'
-import {
-  getFlag,
-  setFlag,
-  FeatureFlag,
-  isValidFeatureFlag,
-  getAllFlags,
-} from '../services/featureFlags.js'
 import { pool } from '../db/index.js'
 import { db } from '../db/knex.js'
 import { getAbuseCategoryCounts } from '../security/abuse-monitor.js'
 import { CheckpointStore } from '../services/checkpointStore.js'
 import { getLatestListenerLag } from '../services/monitor.js'
-import { generateImpersonationToken } from '../lib/auth-utils.js'
+import { generateImpersonationToken, parseExpiresInToMs } from '../lib/auth-utils.js'
 import { getPrisma } from '../lib/prismaScope.js'
 import { recordSession } from '../services/session.js'
 import { randomUUID } from 'node:crypto'
@@ -49,6 +37,8 @@ import { MilestoneRepository } from '../repositories/milestoneRepository.js'
 import { BackfillCursorStore } from '../services/backfillCursorStore.js'
 import { TransactionETLService } from '../services/transactionETL.js'
 import { resolveETLConfig } from '../services/etlWorker.js'
+import { formatValidationError } from '../lib/validation.js'
+import * as featureFlags from '../services/featureFlags.js'
 
 export const adminRouter = Router()
 
@@ -65,10 +55,18 @@ const ValidOverrideReasonCodes = [
 
 type OverrideReasonCode = (typeof ValidOverrideReasonCodes)[number]
 
-import { DbIdempotencyStore } from '../services/idempotency.js'
 
 // Track processed overrides for idempotency
-const processedOverrides = new DbIdempotencyStore(db)
+const idempotencyStore = new Map<string, unknown>()
+
+const processedOverrides = {
+  async getStoredResponse(key: string, _context: any): Promise<unknown> {
+    return idempotencyStore.get(key) ?? null
+  },
+  async storeResponse(key: string, data: unknown, _context: any): Promise<void> {
+    idempotencyStore.set(key, data)
+  },
+}
 
 // Test helper - clear processed overrides for test isolation
 export const clearProcessedOverrides = async (): Promise<void> => {
@@ -84,7 +82,7 @@ const isValidReasonCode = (reason: unknown): reason is OverrideReasonCode =>
   typeof reason === 'string' && ValidOverrideReasonCodes.includes(reason as OverrideReasonCode)
 
 // Sanitize reason text to prevent PII/secrets leakage
-const sanitizeReasonText = (reason: string): string => {
+export const sanitizeReasonText = (reason: string): string => {
   // Remove potential secrets/PII patterns
   return reason
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g, '[REDACTED_EMAIL]')
@@ -97,7 +95,7 @@ const sanitizeReasonText = (reason: string): string => {
 
 const toIsoString = (value: Date | string | null | undefined): string | null => {
   if (!value) return null
-  return new Date(value).toISOString()
+  return new Date(value as string | Date).toISOString()
 }
 
 const parseContractAddresses = (): string[] =>
@@ -107,7 +105,7 @@ const parseContractAddresses = (): string[] =>
     .filter((address) => address.length > 0)
 
 const isValidLedger = (value: unknown): value is number =>
-  Number.isInteger(value) && Number.isSafeInteger(value) && value >= 0
+  typeof value === 'number' && Number.isInteger(value) && Number.isSafeInteger(value) && value >= 0
 
 const isValidPagingToken = (value: unknown): value is string | null | undefined =>
   value === undefined || value === null || (typeof value === 'string' && value.trim().length > 0 && value.length <= 256)
@@ -165,7 +163,7 @@ adminRouter.post('/confirm/prepare', async (req: Request, res: Response) => {
     return
   }
 
-  const entry = issueConfirmationToken(req.user!.userId, action, scope ?? undefined)
+  const entry = await issueConfirmationToken(req.user!.userId, action, scope ?? undefined)
 
   await createAuditLog({
     actor_user_id: req.user!.userId,
@@ -199,7 +197,7 @@ adminRouter.post('/confirm/prepare', async (req: Request, res: Response) => {
  */
 adminRouter.post('/confirm/approve/:tokenId', async (req: Request, res: Response) => {
   const { tokenId } = req.params
-  const result = approveConfirmationToken(tokenId, req.user!.userId)
+  const result = await approveConfirmationToken(tokenId, req.user!.userId)
 
   if (!result.ok) {
     const status = result.reason === 'token_not_found' ? 404 : 409
@@ -427,8 +425,10 @@ adminRouter.get(
   }),
   async (req, res) => {
     try {
-      const limit = getStringQuery(req.query.limit) ? Number(getStringQuery(req.query.limit)) : undefined
-      const offset = getStringQuery(req.query.offset) ? Number(getStringQuery(req.query.offset)) : undefined
+      const rawLimit = getStringQuery(req.query.limit) ? Number(getStringQuery(req.query.limit)) : undefined
+      const rawOffset = getStringQuery(req.query.offset) ? Number(getStringQuery(req.query.offset)) : undefined
+      const limit = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : undefined
+      const offset = rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : undefined
 
       const logs = await listAuditLogs({
         organization_id: (req.filters as any)?.organization_id,
@@ -690,12 +690,14 @@ adminRouter.post('/vaults/:id/auto-repair', requireStepUp(), async (req, res) =>
 // User Management Endpoints
 adminRouter.get('/users', async (req, res) => {
   try {
+    const rawLimit = getStringQuery(req.query.limit) ? Number(getStringQuery(req.query.limit)) : undefined
+    const rawOffset = getStringQuery(req.query.offset) ? Number(getStringQuery(req.query.offset)) : undefined
     const filters = {
       role: getStringQuery(req.query.role) as UserRole | undefined,
       status: getStringQuery(req.query.status) as UserStatus | undefined,
       search: getStringQuery(req.query.search),
-      limit: getStringQuery(req.query.limit) ? Number(getStringQuery(req.query.limit)) : undefined,
-      offset: getStringQuery(req.query.offset) ? Number(getStringQuery(req.query.offset)) : undefined,
+      limit: rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : undefined,
+      offset: rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : undefined,
       includeDeleted: req.query.includeDeleted === 'true',
     }
 
@@ -781,7 +783,7 @@ adminRouter.delete(
     let result: DeleteResult | null
 
     if (hard) {
-      result = await userService.hardDeleteUser(req.params.id)
+      result = await userService.hardDeleteUser(req.params.id, req.user!.userId)
     } else {
       result = await userService.softDeleteUser(req.params.id)
     }
@@ -797,22 +799,26 @@ adminRouter.delete(
       })
     }
 
-    const auditLog = await createAuditLog({
-      actor_user_id: req.user!.userId,
-      action: hard ? 'user.hard_delete' : 'user.soft_delete',
-      target_type: 'user',
-      target_id: req.params.id,
-      metadata: {
-        deletion_type: result.deletionType,
-        deleted_at: result.deletedAt,
-        target_email: targetUser.email
-      },
-    })
+    let auditLog
+
+    if (!hard) {
+      auditLog = await createAuditLog({
+        actor_user_id: req.user!.userId,
+        action: 'user.soft_delete',
+        target_type: 'user',
+        target_id: req.params.id,
+        metadata: {
+          deletion_type: result.deletionType,
+          deleted_at: result.deletedAt,
+          target_email: targetUser.email
+        },
+      })
+    }
 
     res.status(200).json({
       message: hard ? 'User permanently deleted' : 'User soft-deleted',
       result,
-      auditLogId: auditLog.id
+      ...(auditLog ? { auditLogId: auditLog.id } : {})
     })
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' })
@@ -947,6 +953,22 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
     }
 
     const targetUserId = req.params.userId
+
+    if (targetUserId === req.user.userId) {
+      await createAuditLog({
+        actor_user_id: req.user.userId,
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: targetUserId,
+        metadata: {
+          impersonator: req.user.userId,
+          target_user: targetUserId,
+          reason: 'cannot_impersonate_self',
+        },
+      })
+      return res.status(403).json({ error: 'Forbidden: Cannot impersonate yourself' })
+    }
+
     const targetUser = await getPrisma().user.findUnique({
       where: { id: targetUserId },
       select: { id: true, role: true }
@@ -956,20 +978,25 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
       return res.status(404).json({ error: 'User not found' })
     }
 
+    if (targetUser.role === UserRole.ADMIN) {
+      await createAuditLog({
+        actor_user_id: req.user.userId,
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: targetUserId,
+        metadata: {
+          impersonator: req.user.userId,
+          target_user: targetUserId,
+          target_role: targetUser.role,
+          reason: 'cannot_impersonate_admin',
+        },
+      })
+      return res.status(403).json({ error: 'Forbidden: Cannot impersonate an admin user' })
+    }
+
     const jti = randomUUID()
     const expiresIn = process.env.JWT_IMPERSONATION_EXPIRES_IN || '15m'
-    let expiresAtMs: number
-    if (expiresIn.endsWith('m')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 60 * 1000
-    } else if (expiresIn.endsWith('h')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 60 * 60 * 1000
-    } else if (expiresIn.endsWith('s')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 1000
-    } else if (expiresIn.endsWith('d')) {
-      expiresAtMs = parseInt(expiresIn.slice(0, -1)) * 24 * 60 * 60 * 1000
-    } else {
-      expiresAtMs = 15 * 60 * 1000 // default 15 minutes
-    }
+    const expiresAtMs = parseExpiresInToMs(expiresIn, 15 * 60 * 1000)
 
     const expiresAt = new Date(Date.now() + expiresAtMs)
     await recordSession(targetUserId, jti, expiresAt)
@@ -977,7 +1004,8 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
     const impersonationToken = generateImpersonationToken(
       req.user.userId,
       targetUserId,
-      targetUser.role
+      targetUser.role,
+      { jti, expiresIn },
     )
 
     // Audit log - impersonation started
@@ -1079,6 +1107,109 @@ adminRouter.post('/embeddings/reembed', requireConfirmationToken('embeddings.for
   } catch (error) {
     console.error('Error triggering embedding re-embed:', error)
     res.status(500).json({ error: 'Failed to trigger re-embed' })
+  }
+})
+
+// ── Feature flags ─────────────────────────────────────────────────────────────
+
+const featureFlagRuleSchema = z.object({
+  attribute: z.string().min(1),
+  operator: z.enum(['eq', 'neq', 'in', 'not_in']).optional(),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
+  values: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+  enabled: z.boolean().optional(),
+})
+
+const updateFeatureFlagBodySchema = z.object({
+  enabled: z.boolean(),
+  rollout_percentage: z.number().min(0).max(100).nullable().optional(),
+  rules: z.array(featureFlagRuleSchema).nullable().optional(),
+})
+
+const toBooleanFlagMap = (flags: Record<string, unknown>): Record<string, boolean> =>
+  Object.fromEntries(Object.entries(flags).map(([name, value]) => [name, Boolean(value)]))
+
+/**
+ * GET /api/admin/feature-flags
+ * Returns all effective feature flags, optionally including an org's overrides.
+ */
+adminRouter.get('/feature-flags', async (req: Request, res: Response) => {
+  try {
+    const orgId = getStringQuery(req.query.orgId) ?? null
+    const flags = await featureFlags.getAllFlags(orgId)
+    res.status(200).json(toBooleanFlagMap(flags ?? {}))
+  } catch (error) {
+    console.error('Error fetching feature flags:', error)
+    res.status(500).json({ error: 'Failed to fetch feature flags' })
+  }
+})
+
+/**
+ * PUT /api/admin/feature-flags/:name
+ * Sets a global feature flag, or an org override when `?orgId=` is supplied.
+ */
+adminRouter.put('/feature-flags/:name', async (req: Request, res: Response) => {
+  const { name } = req.params
+  if (!featureFlags.isValidFeatureFlag(name)) {
+    res.status(400).json({ error: `Invalid feature flag name: ${name}` })
+    return
+  }
+
+  const bodyResult = updateFeatureFlagBodySchema.safeParse(req.body)
+  if (!bodyResult.success) {
+    res.status(400).json(formatValidationError(bodyResult.error))
+    return
+  }
+
+  const orgId = getStringQuery(req.query.orgId) ?? null
+  const { enabled, rollout_percentage, rules } = bodyResult.data
+
+  try {
+    const before = await featureFlags.getFlag(name, orgId)
+
+    const options: {
+      rollout_percentage?: number | null
+      rules?: featureFlags.FeatureFlagRule[] | null
+    } = {}
+    if (rollout_percentage !== undefined) {
+      options.rollout_percentage = rollout_percentage
+    }
+    if (rules !== undefined) {
+      options.rules = rules
+    }
+
+    if (Object.keys(options).length > 0) {
+      await featureFlags.setFlag(name, orgId, enabled, options)
+    } else {
+      await featureFlags.setFlag(name, orgId, enabled)
+    }
+
+    if (typeof featureFlags.clearCache === 'function') {
+      await featureFlags.clearCache()
+    }
+
+    const after = await featureFlags.getFlag(name, orgId)
+
+    await createAuditLog({
+      actor_user_id: req.user!.userId,
+      action: 'feature_flag.updated',
+      target_type: 'feature_flag',
+      target_id: name,
+      metadata: { name, orgId, before, after },
+    })
+
+    res.status(200).json({
+      name,
+      orgId,
+      enabled,
+      ...(rollout_percentage !== undefined ? { rollout_percentage } : {}),
+      ...(rules !== undefined ? { rules } : {}),
+      before,
+      after,
+    })
+  } catch (error) {
+    console.error(`Error updating feature flag ${name}:`, error)
+    res.status(500).json({ error: 'Failed to update feature flag' })
   }
 })
 

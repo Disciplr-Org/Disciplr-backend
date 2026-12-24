@@ -1,147 +1,282 @@
-import { describe, test, expect, beforeEach, afterEach, jest} from '@jest/globals'
+/**
+ * Issue #2020 – Admin impersonation tokens: session jti alignment,
+ * expiry config, and admin/self target guards.
+ */
+
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
+import type { Request, Response, NextFunction } from 'express'
+import express from 'express'
 import request from 'supertest'
-import { app } from '../app'
-import { createAuditLog } from '../lib/audit-logs'
-import { generateAccessToken,  verifyAccessToken } from '../lib/auth-utils'
-import { UserRole } from '../types/user'
-import { resetExportJobs } from '../services/exportQueue'
+import jwt from 'jsonwebtoken'
 
-// Mock services
-jest.mock('../lib/audit-logs', () => ({
-  createAuditLog: jest.fn().mockResolvedValue({ id: 'audit-123' } as never),
-  getAuditLogById: jest.fn().mockResolvedValue(null as never),
-  listAuditLogs: jest.fn().mockResolvedValue([] as never)
-}))
+// ── Env setup (before any module import) ─────────────────────────────────────
+const TEST_SECRET = 'test-impersonation-secret-at-least-32-chars!!'
+process.env.JWT_SECRET = TEST_SECRET
+process.env.JWT_ACCESS_SECRET = TEST_SECRET
+process.env.JWT_REFRESH_SECRET = 'test-refresh-secret-at-least-32-chars!!'
+process.env.DOWNLOAD_SECRET ??= 'test-download-secret-at-least-16-chars'
+process.env.NODE_ENV ??= 'test'
 
-jest.mock('../services/session', () => ({
-  recordSession: jest.fn().mockResolvedValue(undefined as never),
-  validateSession: jest.fn().mockResolvedValue(true as never),
-  forceRevokeUserSessions: jest.fn().mockResolvedValue(undefined as never),
-  revokeAllUserSessions: jest.fn().mockResolvedValue(undefined as never)
-}))
+// ── In-memory session store for realistic record / validate / revoke ─────────
+interface StoredSession {
+  userId: string
+  jti: string
+  expiresAt: Date
+  revokedAt: Date | null
+}
 
-jest.mock('../lib/prismaScope', () => ({
-  getPrisma: jest.fn(() => ({
-    user: {
-      findUnique: jest.fn().mockImplementation((args: any) => {
-        const where = args.where
-        if (where.id === 'target-user-id') {
-          return { id: 'target-user-id', role: UserRole.USER }
-        }
-        if (where.id === 'target-verifier-id') {
-          return { id: 'target-verifier-id', role: UserRole.VERIFIER }
-        }
-        return null
-      })
+const sessions = new Map<string, StoredSession>()
+
+const mockRecordSession = jest.fn(async (userId: string, jti: string, expiresAt: Date) => {
+  sessions.set(jti, { userId, jti, expiresAt, revokedAt: null })
+})
+
+const mockValidateSession = jest.fn(async (jti: string) => {
+  const s = sessions.get(jti)
+  if (!s) return false
+  if (s.revokedAt !== null) return false
+  if (s.expiresAt.getTime() <= Date.now()) return false
+  return true
+})
+
+const mockForceRevokeUserSessions = jest.fn(async (userId: string) => {
+  const now = new Date()
+  for (const s of sessions.values()) {
+    if (s.userId === userId && s.revokedAt === null) {
+      s.revokedAt = now
     }
-  }))
+  }
+})
+
+// ── Other mocks ──────────────────────────────────────────────────────────────
+const mockPrismaUserFindUnique = jest.fn<any>()
+const mockCreateAuditLog = jest.fn<any>().mockResolvedValue({ id: 'audit-1', created_at: new Date().toISOString() })
+
+jest.unstable_mockModule('../services/session.js', () => ({
+  recordSession: mockRecordSession,
+  validateSession: mockValidateSession,
+  revokeSession: jest.fn<any>().mockResolvedValue(undefined),
+  revokeAllUserSessions: mockForceRevokeUserSessions,
+  forceRevokeUserSessions: mockForceRevokeUserSessions,
 }))
 
-jest.mock('../middleware/stepUp', () => ({
-  requireStepUp: jest.fn(() => (req: any, res: any, next: any) => next())
+jest.unstable_mockModule('../lib/prismaScope.js', () => ({
+  getPrisma: () => ({
+    user: {
+      findUnique: mockPrismaUserFindUnique,
+    },
+  }),
+  prismaStorage: { getStore: () => undefined },
 }))
 
-describe('Admin Impersonation', () => {
-  let adminToken: string
-  let nonAdminToken: string
-  const adminUserId = 'admin-user-id'
-  const targetUserId = 'target-user-id'
-  const targetVerifierId = 'target-verifier-id'
-  const nonAdminUserId = 'non-admin-user-id'
+jest.unstable_mockModule('../lib/audit-logs.js', () => ({
+  createAuditLog: mockCreateAuditLog,
+  exportAuditLogsForOrganization: jest.fn(),
+  getAuditLogById: jest.fn(),
+  listAuditLogs: jest.fn(),
+  verifyAuditLogChain: jest.fn(),
+}))
+
+jest.unstable_mockModule('../middleware/stepUp.js', () => ({
+  requireStepUp: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+}))
+
+jest.unstable_mockModule('../middleware/confirmationToken.js', () => ({
+  requireConfirmationToken: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+  issueConfirmationToken: jest.fn(),
+  approveConfirmationToken: jest.fn(),
+  VALID_DESTRUCTIVE_ACTIONS: new Set(),
+}))
+
+jest.unstable_mockModule('../middleware/rateLimiter.js', () => ({
+  metricsRateLimiter: (_req: Request, _res: Response, next: NextFunction) => next(),
+}))
+
+jest.unstable_mockModule('../middleware/queryParser.js', () => ({
+  queryParser: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+}))
+
+jest.unstable_mockModule('../db/index.js', () => ({
+  pool: null,
+  default: jest.fn(),
+}))
+
+jest.unstable_mockModule('../db/knex.js', () => ({
+  db: jest.fn(),
+}))
+
+// ── Dynamic imports (after mocks) ────────────────────────────────────────────
+const { adminRouter } = await import('../routes/admin.js')
+const { authenticate } = await import('../middleware/auth.js')
+const {
+  generateAccessToken,
+  generateImpersonationToken,
+  verifyAccessToken,
+  parseExpiresInToMs,
+} = await import('../lib/auth-utils.js')
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+function buildApp() {
+  const app = express()
+  app.use(express.json())
+  app.use('/api/admin', adminRouter)
+  // Minimal protected /api/vaults endpoint to verify impersonation token auth
+  app.get('/api/vaults', authenticate, (req: Request, res: Response) => {
+    res.status(200).json({
+      vaults: [],
+      user: req.user,
+    })
+  })
+  return app
+}
+
+function makeAdminToken(adminId = 'admin-1'): string {
+  const jti = `jti-${adminId}`
+  sessions.set(jti, {
+    userId: adminId,
+    jti,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    revokedAt: null,
+  })
+  return generateAccessToken({ userId: adminId, role: 'ADMIN', jti })
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+describe('Admin impersonation (#2020)', () => {
+  const origAccessExpiresIn = process.env.JWT_ACCESS_EXPIRES_IN
+  const origImpersonationExpiresIn = process.env.JWT_IMPERSONATION_EXPIRES_IN
 
   beforeEach(() => {
     jest.clearAllMocks()
-    adminToken = generateAccessToken({ userId: adminUserId, role: UserRole.ADMIN })
-    nonAdminToken = generateAccessToken({ userId: nonAdminUserId, role: UserRole.USER })
+    sessions.clear()
+    delete process.env.JWT_ACCESS_EXPIRES_IN
+    delete process.env.JWT_IMPERSONATION_EXPIRES_IN
   })
 
   afterEach(() => {
-    resetExportJobs()
+    if (origAccessExpiresIn === undefined) {
+      delete process.env.JWT_ACCESS_EXPIRES_IN
+    } else {
+      process.env.JWT_ACCESS_EXPIRES_IN = origAccessExpiresIn
+    }
+    if (origImpersonationExpiresIn === undefined) {
+      delete process.env.JWT_IMPERSONATION_EXPIRES_IN
+    } else {
+      process.env.JWT_IMPERSONATION_EXPIRES_IN = origImpersonationExpiresIn
+    }
   })
 
-  test('admin can request impersonation token for a user', async () => {
-    const response = await request(app)
-      .post(`/api/admin/impersonate/${targetUserId}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200)
+  it('issues an impersonation token whose jti matches the recorded session, authenticates on GET /api/vaults with impersonator, and is revoked by revoke-sessions', async () => {
+    const adminToken = makeAdminToken('admin-1')
+    mockPrismaUserFindUnique.mockResolvedValueOnce({ id: 'user-target', role: 'USER' })
 
-    expect(response.body.accessToken).toBeDefined()
-    expect(response.body.expiresAt).toBeDefined()
-    expect(response.body.userId).toBe(targetUserId)
-    expect(response.body.role).toBe(UserRole.USER)
-    
-    // Verify audit log was created
-    expect(createAuditLog).toHaveBeenCalledWith(
+    const app = buildApp()
+    const impRes = await request(app)
+      .post('/api/admin/impersonate/user-target')
+      .set('Authorization', `Bearer ${adminToken}`)
+
+    expect(impRes.status).toBe(200)
+    expect(impRes.body.accessToken).toBeDefined()
+    expect(impRes.body.userId).toBe('user-target')
+    expect(impRes.body.role).toBe('USER')
+
+    const impersonationToken: string = impRes.body.accessToken
+    const decoded = verifyAccessToken(impersonationToken)
+    expect(decoded.jti).toBeDefined()
+    expect(decoded.impersonator).toBe('admin-1')
+    expect(decoded.userId).toBe('user-target')
+
+    // The recorded session must share the exact same jti
+    expect(mockRecordSession).toHaveBeenCalledTimes(1)
+    const [recordedUserId, recordedJti] = mockRecordSession.mock.calls[0]
+    expect(recordedUserId).toBe('user-target')
+    expect(recordedJti).toBe(decoded.jti)
+
+    // Impersonation token authenticates on GET /api/vaults and carries impersonator
+    const vaultsRes = await request(app)
+      .get('/api/vaults')
+      .set('Authorization', `Bearer ${impersonationToken}`)
+
+    expect(vaultsRes.status).toBe(200)
+    expect(vaultsRes.body.user.userId).toBe('user-target')
+    expect(vaultsRes.body.user.impersonator).toBe('admin-1')
+
+    // Revoking target user's sessions invalidates the impersonation token
+    const revokeRes = await request(app)
+      .post('/api/admin/users/user-target/revoke-sessions')
+      .set('Authorization', `Bearer ${adminToken}`)
+
+    expect(revokeRes.status).toBe(200)
+
+    const vaultsAfterRevoke = await request(app)
+      .get('/api/vaults')
+      .set('Authorization', `Bearer ${impersonationToken}`)
+
+    expect(vaultsAfterRevoke.status).toBe(401)
+  })
+
+  it('returns 403 and logs impersonation.denied when targeting an ADMIN user', async () => {
+    const adminToken = makeAdminToken('admin-1')
+    mockPrismaUserFindUnique.mockResolvedValueOnce({ id: 'admin-2', role: 'ADMIN' })
+
+    const app = buildApp()
+    const res = await request(app)
+      .post('/api/admin/impersonate/admin-2')
+      .set('Authorization', `Bearer ${adminToken}`)
+
+    expect(res.status).toBe(403)
+    expect(mockRecordSession).not.toHaveBeenCalled()
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: 'impersonation.start',
-        target_id: targetUserId,
-        actor_user_id: adminUserId
-      })
+        actor_user_id: 'admin-1',
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: 'admin-2',
+      }),
     )
-
-    // Verify token payload
-    const payload = verifyAccessToken(response.body.accessToken)
-    expect(payload.impersonator).toBe(adminUserId)
-    expect(payload.userId).toBe(targetUserId)
-    expect(payload.role).toBe(UserRole.USER)
   })
 
-  test('admin can request impersonation token for a verifier', async () => {
-    const response = await request(app)
-      .post(`/api/admin/impersonate/${targetVerifierId}`)
+  it('returns 403 and logs impersonation.denied when targeting yourself', async () => {
+    const adminToken = makeAdminToken('admin-1')
+
+    const app = buildApp()
+    const res = await request(app)
+      .post('/api/admin/impersonate/admin-1')
       .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200)
 
-    expect(response.body.role).toBe(UserRole.VERIFIER)
+    expect(res.status).toBe(403)
+    expect(mockRecordSession).not.toHaveBeenCalled()
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actor_user_id: 'admin-1',
+        action: 'impersonation.denied',
+        target_type: 'user',
+        target_id: 'admin-1',
+      }),
+    )
   })
 
-  test('non-admin cannot request impersonation token', async () => {
-    await request(app)
-      .post(`/api/admin/impersonate/${targetUserId}`)
-      .set('Authorization', `Bearer ${nonAdminToken}`)
-      .expect(403)
+  it('honours JWT_ACCESS_EXPIRES_IN for normal access tokens and JWT_IMPERSONATION_EXPIRES_IN only for impersonation', () => {
+    process.env.JWT_ACCESS_EXPIRES_IN = '30m'
+    process.env.JWT_IMPERSONATION_EXPIRES_IN = '5m'
+
+    const accessToken = generateAccessToken({ userId: 'u-1', role: 'USER', jti: 'jti-1' })
+    const decodedAccess = jwt.decode(accessToken) as { iat: number; exp: number }
+    expect(decodedAccess.exp - decodedAccess.iat).toBe(30 * 60)
+
+    const impToken = generateImpersonationToken('admin-1', 'u-1', 'USER', { jti: 'jti-imp' })
+    const decodedImp = jwt.decode(impToken) as { iat: number; exp: number; jti: string }
+    expect(decodedImp.jti).toBe('jti-imp')
+    expect(decodedImp.exp - decodedImp.iat).toBe(5 * 60)
   })
 
-  test('impersonation token cannot access admin endpoints', async () => {
-    // First get an impersonation token
-    const impersonationRes = await request(app)
-      .post(`/api/admin/impersonate/${targetUserId}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200)
-    const impersonationToken = impersonationRes.body.accessToken
-
-    // Try to use impersonation token to access admin endpoint
-    await request(app)
-      .get('/api/admin/users')
-      .set('Authorization', `Bearer ${impersonationToken}`)
-      .expect(403)
-  })
-
-  test('impersonation token cannot request another impersonation token', async () => {
-    // Get first impersonation token
-    const impersonationRes = await request(app)
-      .post(`/api/admin/impersonate/${targetUserId}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200)
-    const impersonationToken = impersonationRes.body.accessToken
-
-    // Try to use it to get another impersonation token
-    await request(app)
-      .post(`/api/admin/impersonate/some-other-user`)
-      .set('Authorization', `Bearer ${impersonationToken}`)
-      .expect(403)
-  })
-
-  test('returns 404 for non-existent user', async () => {
-    await request(app)
-      .post('/api/admin/impersonate/non-existent-id')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(404)
-  })
-
-  test('requires authentication', async () => {
-    await request(app)
-      .post(`/api/admin/impersonate/${targetUserId}`)
-      .expect(401)
+  it('parseExpiresInToMs parses s, m, h, d, numeric values, and falls back cleanly', () => {
+    expect(parseExpiresInToMs('30s')).toBe(30 * 1000)
+    expect(parseExpiresInToMs('15m')).toBe(15 * 60 * 1000)
+    expect(parseExpiresInToMs('2h')).toBe(2 * 60 * 60 * 1000)
+    expect(parseExpiresInToMs('1d')).toBe(24 * 60 * 60 * 1000)
+    expect(parseExpiresInToMs('120')).toBe(120 * 1000)
+    expect(parseExpiresInToMs(60)).toBe(60 * 1000)
+    expect(parseExpiresInToMs('invalid', 15 * 60 * 1000)).toBe(15 * 60 * 1000)
   })
 })

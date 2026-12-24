@@ -14,8 +14,10 @@ import {
   disputeVault,
   failVault,
   resolveDispute,
+  setTestVaults,
+  resetTestVaults,
+  type Vault,
 } from "../services/vaultTransitions.js";
-import { setVaults, type Vault } from "../routes/vaults.js";
 import { UserRole } from "../types/user.js";
 
 type VaultAction =
@@ -142,6 +144,29 @@ describe("Vault transition invariants", () => {
     expect(expiredVault.status).toBe("failed");
   });
 
+  it("allows failing a vault whose endTimestamp is within the default clock-skew window (10 s)", () => {
+    // endTimestamp is 5 s in the future — beyond 0 but inside the 10 s skew
+    // tolerance — simulating a scheduler on a slightly-ahead clock.
+    const skewedVault = makeVault({
+      status: "active",
+      endTimestamp: new Date(Date.now() + 5000).toISOString(),
+    });
+    setTestVaults([skewedVault]);
+    expect(failVault(skewedVault.id).success).toBe(true);
+    expect(skewedVault.status).toBe("failed");
+  });
+
+  it("rejects failing a vault whose endTimestamp is beyond the clock-skew window", () => {
+    // endTimestamp is 60 s in the future — well outside the 10 s skew window.
+    const notYetVault = makeVault({
+      status: "active",
+      endTimestamp: new Date(Date.now() + 60000).toISOString(),
+    });
+    setTestVaults([notYetVault]);
+    expect(failVault(notYetVault.id).success).toBe(false);
+    expect(notYetVault.status).toBe("active");
+  });
+
   it("automatically fails active vaults whose deadline has passed during expiration checks", () => {
     const vault = makeVault({
       status: "active",
@@ -242,8 +267,12 @@ describe("Vault transition invariants", () => {
               continue;
             }
 
+            // Mirror the skew-tolerant check in getTransitionError: the
+            // transition is allowed when endTimestamp has passed OR is within
+            // the default 10 s clock-skew window (VAULT_TRANSITION_SKEW_MS).
+            const DEFAULT_SKEW_MS = 10_000;
             const deadlinePassed =
-              new Date(vault.endTimestamp).getTime() <= Date.now();
+              new Date(vault.endTimestamp).getTime() - Date.now() <= DEFAULT_SKEW_MS;
             expect(result.success).toBe(deadlinePassed);
             if (deadlinePassed) expect(vault.status).toBe("failed");
             else expect(vault.status).toBe("active");
@@ -265,13 +294,13 @@ describe("Vault transition invariants", () => {
 
 describe("disputeVault / resolveDispute", () => {
   beforeEach(() => {
-    setVaults([]);
+    resetTestVaults();
     resetMilestonesTable();
   });
 
   it("rejects a non-admin requester regardless of the requesterId supplied", () => {
     const vault = makeVault({ status: "active" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     const result = disputeVault(vault.id, "user-1", UserRole.USER);
     expect(result.success).toBe(false);
@@ -280,7 +309,7 @@ describe("disputeVault / resolveDispute", () => {
 
   it("rejects a requester whose id happens to equal the vault creator's id but whose role is not admin", () => {
     const vault = makeVault({ status: "active", creator: "same-id" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     // Regression guard for the original bug: authorization must come from a verified
     // role, not from comparing requesterId to a second caller-supplied id.
@@ -291,7 +320,7 @@ describe("disputeVault / resolveDispute", () => {
 
   it("allows an admin to place an active vault into disputed", () => {
     const vault = makeVault({ status: "active" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     const result = disputeVault(vault.id, "admin-1", UserRole.ADMIN);
     expect(result.success).toBe(true);
@@ -300,7 +329,7 @@ describe("disputeVault / resolveDispute", () => {
 
   it("refuses to dispute a vault not in a disputable status", () => {
     const vault = makeVault({ status: "draft" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     const result = disputeVault(vault.id, "admin-1", UserRole.ADMIN);
     expect(result.success).toBe(false);
@@ -315,7 +344,7 @@ describe("disputeVault / resolveDispute", () => {
 
   it("rejects a non-admin from resolving a disputed vault", () => {
     const vault = makeVault({ status: "disputed" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     const result = resolveDispute(vault.id, "user-1", UserRole.USER, "active");
     expect(result.success).toBe(false);
@@ -326,7 +355,7 @@ describe("disputeVault / resolveDispute", () => {
     "allows an admin to resolve a disputed vault to %s",
     (target) => {
       const vault = makeVault({ status: "disputed" });
-      setVaults([vault]);
+      setTestVaults([vault]);
 
       const result = resolveDispute(vault.id, "admin-1", UserRole.ADMIN, target);
       expect(result.success).toBe(true);
@@ -336,7 +365,7 @@ describe("disputeVault / resolveDispute", () => {
 
   it("refuses to resolve a vault that is not currently disputed", () => {
     const vault = makeVault({ status: "active" });
-    setVaults([vault]);
+    setTestVaults([vault]);
 
     const result = resolveDispute(vault.id, "admin-1", UserRole.ADMIN, "active");
     expect(result.success).toBe(false);

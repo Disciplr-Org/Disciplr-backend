@@ -49,6 +49,55 @@ Pass `lateCheckInWindowSecs` when creating a vault:
 | `now > endDate` (even within grace window) | ❌ `400 DeadlinePassed` |
 | No `dueDate` on milestone | ✅ Accepted (no deadline) |
 
+## Milestone Lifecycle State Machine (Monotonic, Auditable, Duplicate-Safe)
+
+The service layer (`src/services/milestones.ts`) exposes an explicit monotonic lifecycle state machine. Transitions may only move forward; backwards movement is rejected.
+
+### Lifecycle states and allowed transitions
+
+```
+created -> submitted -> validated -> settled (terminal)
+```
+
+- **Monotonicity:** every transition must strictly increase the lifecycle rank. Backwards or self transitions are rejected with a `Lifecycle regression` error; `settled` is terminal.
+- **Atomicity:** on a successful `validated`/`settled` transition, `milestone.verified`/`verifiedAt`/`verifiedBy` are advanced atomically with the state change.
+- **Auditable events:** every successful transition emits exactly one `milestone.lifecycle.<state>` event to the append-only ledger. Each event id embeds a monotonically increasing per-vault sequence number (`m_<seq>_...`), so ledger order is auditable even under equal timestamps. Failed transitions emit no events.
+- **Duplicate-request safety (retry):** `transitionMilestone(id, to, { idempotencyKey })` acknowledges a retry carrying the same idempotency key for the same milestone (`success: true`, `error: 'duplicate-idempotent-replay'`) without re-applying the transition or emitting a second event. Idempotency keys are scoped per milestone.
+
+### Service API — lifecycle extensions (additive, backward-compatible)
+
+| Export | Signature | Description |
+|---|---|---|
+| `MilestoneLifecycleState` | type `'created' \| 'submitted' \| 'validated' \| 'settled'` | Explicit lifecycle states. |
+| `transitionMilestone` | `(id, to, opts?: { idempotencyKey?, actor?, at? }) => { success, milestone?, from?, to?, error? }` | Advance the lifecycle through an allowed forward transition; enforces monotonicity, emits exactly one ordered event, honors idempotency keys. |
+| `getMilestoneLifecycleState` | `(id) => MilestoneLifecycleState \| null` | Current lifecycle state (`null` if unknown milestone). |
+| `getMilestoneEventSeq` | `(id) => number` | Monotonic per-milestone event sequence number. |
+| `resetMilestoneLifecycle` | `() => void` | Test hook: clears lifecycle/idempotency bookkeeping. |
+
+Existing exports (`createMilestone`, `getMilestoneById`, `verifyMilestone`, `validateMilestone`, `allMilestonesVerified`, `addMilestoneEvent`, `listMilestoneEvents`, `resetMilestones`, the multi-verifier threshold API, and `allMilestonesMetThreshold`) keep their signatures and semantics. `addMilestoneEvent` additionally deduplicates identical `(userId, vaultId, name, timestamp)` tuples by returning the already-recorded event — an additive exactly-once guarantee; event ids now embed a monotonic per-vault sequence number (`m_<seq>_...`) instead of a timestamp-derived prefix, so consumers keying on exact id format must match `m_<seq>_<suffix>`.
+
+### Regression contract
+
+Tested in `src/tests/milestoneLifecycle.test.ts` (service layer), `src/routes/milestones.lifecycle.test.ts` (route integration), `src/routes/milestones.idempotency.test.ts` (idempotency boundary), `tests/multiVerifier.veto.test.ts` (veto math), and `src/tests/milestone.lifecycle.test.ts` (repository invariants).
+
+**Lifecycle state machine**
+- Monotonicity: backwards/self transitions rejected; invalid skips rejected; `settled` terminal.
+- Atomicity: `verified`/`verifiedAt`/`verifiedBy` advance atomically with `validated`/`settled` transitions.
+- Event ordering: exactly one event per successful transition, monotonic per-vault sequence numbers embedded in event ids (`m_<seq>_<suffix>`), no events on failure, ledger append-only under filtering, `from`/`to` timestamp filters inclusive, unparseable filter timestamps yield an empty result rather than throwing.
+- Retry safety: same idempotency key acknowledged without re-application (including after settlement — the replay check precedes the settled guard); distinct keys applied; keys scoped per milestone; concurrent duplicates apply exactly once.
+- Boundary/permission: `verifyMilestone` idempotent; `validateMilestone` enforces assigned-verifier + replay protection; multi-verifier thresholds and veto semantics preserved.
+
+**Adversarial-input invariants (verifier service, `src/services/verifiers.ts`)**
+- `recordMilestoneApproval` rejects empty/whitespace/non-string `milestoneId` and `verifierUserId` before any write, and rejects any `approvalStatus` other than `approved`/`rejected`.
+- `getMilestoneApprovalProgress` clamps `approvalThreshold` to ≥ 1 (zero, negative, and `NaN` inputs cannot produce a degenerate verdict) and treats non-positive `totalVerifiers` as unknown (legacy mode: any rejection vetoes).
+
+**Route-level authorization contract (`src/routes/milestones.ts`)**
+- `POST /` (create) requires a wallet identity header, a `USER`-or-higher principal, and ownership of the vault (vault `creator`, matching `orgId`, or `ADMIN`); non-active vaults are rejected `409`.
+- `PATCH /:id/verify`, `POST /:id/validate`, and `POST /:id/approve` require a `VERIFIER`/`ADMIN` principal plus wallet identity; `validate` additionally enforces the milestone's assigned verifier; `approve` rejects votes from non-`approved` verifier profiles, duplicate votes, and votes on already-settled milestones.
+- Malformed vault/milestone ids and malformed payloads are rejected `400` at the boundary before any side effect.
+
+**Accessibility note.** The milestone feature in this repository is a server-side JSON API — there is no interactive UI surface in `disciplr-backend` — so the keyboard/focus/screen-reader/responsive/reduced-motion criteria do not apply here. The API-level equivalent is the stable, machine-readable error contract (`error.code`/`error.message` on every failure path) and the consistent success shapes pinned by the route tests above.
+
 ## Milestone Validation
 
 ### POST /api/vaults/:vaultId/milestones/:milestoneId/validate
@@ -176,7 +225,7 @@ Located at `src/repositories/milestoneRepository.ts`.
 
 ```typescript
 import knex from 'knex'
-import { MilestoneRepository } from './src/repositories/milestoneRepository.js'
+import { MilestoneRepository } from './src/repositories/milestoneRepository.ts'
 
 const db = knex({ client: 'pg', connection: process.env.DATABASE_URL })
 const repo = new MilestoneRepository(db)
@@ -224,12 +273,12 @@ sudo apt-get install postgresql-16-pgvector
 
 ### Tests
 
-Tests live in `src/tests/milestoneEmbeddings.test.ts`. They are automatically **skipped** when `DATABASE_URL` is not set or the `vector` extension is not available in the target database, so they never block CI builds that run without a full PostgreSQL service.
+Tests live in `src/tests/milestoneEmbeddings.test.ts`. They are automatically **skipped** when no test database is configured (`TEST_DATABASE_URL`) or the `vector` extension is not available in the target database, so they never block CI builds that run without a full PostgreSQL service. CI runs them in the `test` job against `pgvector/pgvector:pg16`.
 
 To run the full suite against a local database:
 
 ```bash
-DATABASE_URL=postgres://user:pw@localhost:5432/disciplr_test npm test -- milestoneEmbeddings
+TEST_DATABASE_URL=postgres://user:pw@localhost:5432/disciplr_test npm test -- milestoneEmbeddings
 ```
 
 ## Embedding reindex backfill job
@@ -304,7 +353,7 @@ After every batch, progress is recorded via `recordEmbeddingReindexProgress` in
 `src/services/dbMetrics.ts` and readable via `getEmbeddingReindexProgress()`:
 
 ```ts
-import { getEmbeddingReindexProgress } from './src/services/dbMetrics.js'
+import { getEmbeddingReindexProgress } from './src/services/dbMetrics.ts'
 
 getEmbeddingReindexProgress()
 // => { processed, reindexed, skippedUpToDate, cursor, done, modelVersion, recordedAt }

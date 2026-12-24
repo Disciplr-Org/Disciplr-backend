@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
 import { recordSession, validateSession } from "../services/session.js";
 import { UserRole } from "../types/user.js";
-import { getJwtSecret, verifyAccessToken } from "../lib/auth-utils.js";
+import { getJwtSecret, parseExpiresInToMs, verifyAccessToken } from "../lib/auth-utils.js";
 import { config } from "../config/index.js";
 
 import { JWTPayload } from "../types/auth.js";
@@ -16,6 +16,19 @@ export type JwtPayload = JWTPayload & { jti?: string };
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/**
+ * CSRF protection middleware.
+ *
+ * SAFE methods (GET, HEAD, OPTIONS) are always allowed.
+ *
+ * For non-safe methods, this middleware checks the Origin / Referer headers
+ * against the configured CORS allowlist.
+ *
+ * Bearer-token exemption: requests carrying `Authorization: Bearer <token>`
+ * are only exempted from CSRF checks when the token is a *verifiable* JWT
+ * (passes `verifyAccessToken` or `jwt.verify`). Unverifiable tokens fall
+ * through to normal origin/referer validation so they cannot bypass CSRF.
+ */
 export function csrfProtection(
   req: Request,
   res: Response,
@@ -28,8 +41,24 @@ export function csrfProtection(
 
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith("Bearer ")) {
-    next();
-    return;
+    const token = authHeader.slice(7).trim();
+    // Only treat bearer tokens as CSRF-safe when they are verifiable JWTs.
+    // This avoids trusting unsigned bearer tokens, which are not resistant
+    // to CSRF.
+    try {
+      try {
+        verifyAccessToken(token)
+        next()
+        return
+      } catch (_) {
+        // fallback to legacy secret
+        jwt.verify(token, getJwtSecret())
+        next()
+        return
+      }
+    } catch {
+      // Token was not verifiable -> fall through to normal CSRF checks
+    }
   }
 
   const origin = req.headers.origin as string | undefined;
@@ -141,14 +170,13 @@ export async function signToken(
   const jti = randomUUID();
   const fullPayload = { ...payload, jti };
 
-  // Calculate expiration date
-  // Default matches 1h (1 hour)
-  const durationMs = 60 * 60 * 1000;
-  const expiresAt = new Date(Date.now() + durationMs);
+  // Derive the session expiry from the same `expiresIn` value passed to jwt.sign.
+  const durationMs = parseExpiresInToMs(expiresIn)
+  const expiresAt = new Date(Date.now() + durationMs)
 
-  await recordSession(payload.userId, jti, expiresAt);
+  await recordSession(payload.userId, jti, expiresAt)
 
-  return jwt.sign(fullPayload, getJwtSecret(), { expiresIn } as jwt.SignOptions);
+  return jwt.sign(fullPayload, getJwtSecret(), { expiresIn } as jwt.SignOptions)
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -272,35 +300,3 @@ export function verifyDownloadToken(
     return null;
   }
 }
-/**
- * @deprecated Use standard `authenticate` instead. Legacy mock auth for early dev. Tracking removal in #454
- */
-export const requireUserAuth = (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): void => {
-  const headerUserId = req.header("x-user-id")?.trim();
-  let bearerUserId = null;
-  const authHeader = req.header("authorization");
-  if (authHeader) {
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-    if (match) {
-      const token = match[1].trim();
-      bearerUserId = token.startsWith("user:") ? token.slice(5) : token;
-    }
-  }
-  const userId = headerUserId || bearerUserId;
-
-  if (!userId) {
-    res.status(401).json({
-      error:
-        "Authentication required. Provide x-user-id header or Authorization: Bearer user:<user-id>.",
-    });
-    return;
-  }
-
-  // @ts-ignore - Preserving legacy property assignment
-  req.authUser = { userId };
-  next();
-};

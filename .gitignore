@@ -1,5 +1,4 @@
 node_modules/
-package-lock.json
 dist
 *.local
 .env
@@ -9,3 +8,11 @@ dist
 
 /src/generated/prisma
 coverage/
+.opencode
+.vercel
+.env*
+data/*.db*
+
+# Local tooling dumps
+branch_structure.json
+skills-lock.json
