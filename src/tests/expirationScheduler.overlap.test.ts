@@ -1,4 +1,4 @@
-import { jest, describe, it, expect, beforeEach, afterEach, mock } from 'bun:test'
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -13,9 +13,17 @@ const mockKnexTrxChain: any = {
   update: jest.fn().mockResolvedValue(true),
   commit: jest.fn().mockResolvedValue(true),
   rollback: jest.fn().mockResolvedValue(true),
+  // Query-builder methods used by processExpiredVaultsBatch(trx)
+  select: jest.fn().mockReturnThis(),
+  whereRaw: jest.fn().mockReturnThis(),
+  whereExists: jest.fn().mockReturnThis(),
+  whereNotExists: jest.fn().mockReturnThis(),
+  orderBy: jest.fn().mockReturnThis(),
+  limit: jest.fn().mockReturnThis(),
+  skipLocked: jest.fn().mockReturnThis(),
 }
 
-const mockKnexTrx = jest.fn(() => mockKnexTrxChain)
+const mockKnexTrx = jest.fn(() => mockKnexTrxChain) as any
 
 const mockDbTransaction = jest.fn(async () => {
   return mockKnexTrx
@@ -24,6 +32,7 @@ const mockDbTransaction = jest.fn(async () => {
 // Add commit and rollback to the mocked transaction object
 mockKnexTrx.commit = mockKnexTrxChain.commit
 mockKnexTrx.rollback = mockKnexTrxChain.rollback
+mockKnexTrx.raw = jest.fn()
 
 const mockKnexIndexChain: any = {
   transaction: mockDbTransaction,
@@ -37,10 +46,18 @@ const mockKnexIndexChain: any = {
   then: jest.fn((resolve: any) => resolve([])),
   update: jest.fn().mockResolvedValue(1),
 }
-const mockKnexIndex = jest.fn(() => mockKnexIndexChain)
+const mockKnexIndex = jest.fn(() => mockKnexIndexChain) as any
 mockKnexIndex.transaction = mockDbTransaction
 
-mock.module('../db/index.js', () => ({
+// The expired-vault batch query now runs on the transaction (trx("vaults")...);
+// share the thenable so each test's mockKnexIndexChain.then setup drives it.
+mockKnexTrxChain.then = mockKnexIndexChain.then
+
+jest.unstable_mockModule('../services/settlementOperations.js', () => ({
+  createSettlementOperation: jest.fn<any>().mockResolvedValue({ id: 'op-1' }),
+}))
+
+jest.unstable_mockModule('../db/index.js', () => ({
   default: mockKnexIndex,
 }))
 
@@ -56,7 +73,7 @@ const mockJobSystem = {
 }
 
 // Mock idempotency
-mock.module('../services/idempotency.js', () => ({
+jest.unstable_mockModule('../services/idempotency.js', () => ({
   getIdempotentResponse: jest.fn().mockResolvedValue(null),
   saveIdempotentResponse: jest.fn().mockResolvedValue(undefined),
 }))
@@ -66,12 +83,16 @@ mock.module('../services/idempotency.js', () => ({
 const { startExpirationChecker, stopExpirationChecker } = await import('../services/expirationScheduler.js')
 
 // Helper to flush promises
-const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 10))
+// setImmediate is not faked (see useFakeTimers below), so this drains the
+// async chain in runExpirationCheck without relying on the faked setTimeout.
+const flushPromises = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+}
 
 describe('expirationScheduler overlap guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] })
   })
 
   afterEach(() => {
@@ -137,7 +158,8 @@ describe('expirationScheduler overlap guard', () => {
   it('releases lock on error during work', async () => {
     mockKnexTrxChain.first.mockResolvedValue({ last_run_at: new Date() })
     // Simulate error during batch processing
-    mockKnexIndexChain.then.mockImplementation(() => Promise.reject(new Error('DB Error')))
+    // A thenable signals failure through its reject callback, not a returned promise.
+    mockKnexIndexChain.then.mockImplementation((_resolve: any, reject: any) => reject(new Error('DB Error')))
 
     startExpirationChecker(60000, mockJobSystem as any)
     

@@ -20,7 +20,7 @@ This document validates the security assumptions and test coverage for the conte
 
 ### ✅ Requirement: Must add tests covering invalid JSON payload parse errors
 **Validation**: Confirmed
-- Comprehensive test suite in `src/tests/contentType.test.ts`
+- No standalone content-type unit test file currently exists; API error envelope handling is covered in `api/__tests__/errors.test.mjs`
 - Tests cover malformed JSON scenarios
 - Integration tests with real endpoints validate error handling
 

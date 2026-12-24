@@ -22,8 +22,10 @@ import {
 
 import { transitionVaultStatus } from '../services/vaultTransitions.js'
 import { getVaultById } from '../services/vaultStore.js'
+import { requireVaultReadAccess } from '../services/vaultAccess.js'
 import { AppError } from '../middleware/errorHandler.js'
 import db from '../db/index.js'
+import { getPgPool } from '../db/pool.js'
 import { MilestoneRepositoryEnhanced } from '../repositories/milestoneRepositoryEnhanced.js'
 import {
   recordMilestoneApproval,
@@ -79,6 +81,9 @@ const resolveActorUserId = (req: Request): string | null =>
 const NETWORK_RE = /^(mainnet|testnet|devnet)$/i
 const WALLET_RE = /^0x[a-fA-F0-9]{40}$/i
 
+// x-wallet-address is a client hint only: it is format-checked to surface
+// disconnected-wallet errors, but it never grants access. Authorization relies
+// on the verified JWT/API-key identity in req.user / req.apiKeyAuth.
 const requireWalletIdentity = (req: Request, res: Response, next: NextFunction): void => {
   const wallet = req.header('x-wallet-address')
   if (!wallet || !WALLET_RE.test(wallet)) {
@@ -117,7 +122,7 @@ function assertValidMilestoneResponse(value: unknown): asserts value is Record<s
 
 export const milestonesRouter = Router({ mergeParams: true })
 
-async function handleIdempotency<T>(
+async function handleIdempotency<_T>(
   req: Request,
   res: Response,
   next: NextFunction,
@@ -239,9 +244,9 @@ milestonesRouter.post('/', authenticate, requireWalletIdentity, requireUser, req
 })
 
 // GET /api/vaults/:vaultId/milestones
-milestonesRouter.get('/', authenticate, requireUser, requireValidVaultId, async (req: Request, res: Response, next: NextFunction) => {
+milestonesRouter.get('/', authenticate, requireUser, requireValidVaultId, requireVaultReadAccess, async (req: Request, res: Response, next: NextFunction) => {
   const { vaultId } = req.params
-  const vault = await getVaultById(vaultId)
+  const vault = res.locals.vault ?? (await getVaultById(vaultId))
 
   if (!vault) {
     return next(AppError.notFound('Vault not found'))
@@ -254,7 +259,28 @@ milestonesRouter.get('/', authenticate, requireUser, requireValidVaultId, async 
   const limit = Math.min(Math.max(typeof limitRaw === 'string' ? parseInt(limitRaw, 10) || defaultLimit : defaultLimit, 1), maxLimit)
   const offset = Math.max(typeof offsetRaw === 'string' ? parseInt(offsetRaw, 10) || 0 : 0, 0)
 
-  const milestones = await milestoneRepo.listByVault(vaultId)
+  let milestones: any[]
+  if (!getPgPool()) {
+    milestones = (vault.milestones ?? []).map((m: any) => ({
+      id: m.id,
+      vault_id: m.vaultId ?? vaultId,
+      title: m.title,
+      description: m.description,
+      status: m.status ?? 'pending',
+      created_at: m.createdAt,
+      updated_at: m.updatedAt ?? m.createdAt,
+    }))
+  } else {
+    try {
+      milestones = await milestoneRepo.listByVault(vaultId)
+    } catch (error) {
+      console.error('Failed to fetch milestones for vault from PostgreSQL', {
+        vaultId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return next(error)
+    }
+  }
   const totalCount = milestones.length
 
   res.setHeader('X-Total-Count', String(totalCount))
@@ -543,16 +569,30 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
 
 // GET /api/vaults/:vaultId/milestones/:id/approval-status
 // Get detailed approval status for a milestone (requires authentication)
-milestonesRouter.get('/:id/approval-status', authenticate, requireUser, requireValidVaultId, requireValidMilestoneId, async (req: Request, res: Response, next: NextFunction) => {
+milestonesRouter.get('/:id/approval-status', authenticate, requireUser, requireValidVaultId, requireVaultReadAccess, requireValidMilestoneId, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { vaultId, id } = req.params
 
-    const vault = await getVaultById(vaultId)
+    const vault = res.locals.vault ?? (await getVaultById(vaultId))
     if (!vault) {
       return next(AppError.notFound('Vault not found'))
     }
 
-    const milestone = await milestoneRepo.getById(id)
+    let milestone: any = null
+    try {
+      milestone = await milestoneRepo.getById(id)
+    } catch {
+      // In-memory fallback
+      const found = (vault.milestones ?? []).find((m: any) => m.id === id)
+      if (found) {
+        milestone = {
+          id: found.id,
+          vault_id: found.vaultId ?? vaultId,
+          description: found.description,
+          criteria: { approvalThreshold: 1 },
+        }
+      }
+    }
     if (!milestone || milestone.vault_id !== vaultId) {
       return next(AppError.notFound('Milestone not found'))
     }
@@ -560,7 +600,18 @@ milestonesRouter.get('/:id/approval-status', authenticate, requireUser, requireV
     const approvalThreshold = (milestone.criteria && typeof milestone.criteria === 'object' && 'approvalThreshold' in milestone.criteria)
       ? (milestone.criteria as any).approvalThreshold
       : 1
-    const approvalProgress = await getMilestoneApprovalProgress(id, approvalThreshold)
+
+    let approvalProgress: any = {
+      approvedCount: 0,
+      approvalThreshold,
+      isApproved: false,
+      approvals: [],
+    }
+    try {
+      approvalProgress = await getMilestoneApprovalProgress(id, approvalThreshold)
+    } catch {
+      // In-memory fallback
+    }
 
     res.json({
       milestone: {

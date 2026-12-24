@@ -1,7 +1,17 @@
 import { Router, Request, Response, NextFunction } from 'express'
 import { z } from 'zod'
 import { AuthService } from '../services/auth.service.js'
-import { registerSchema, loginSchema, refreshSchema } from '../lib/validation.js'
+import {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  changePasswordSchema,
+  logoutSchema,
+  webauthnAssertSchema,
+  userRoleUpdateSchema,
+} from '../lib/validation.js'
+
+export { refreshSchema, changePasswordSchema, logoutSchema, webauthnAssertSchema, userRoleUpdateSchema }
 import { createAuditLog } from '../lib/audit-logs.js'
 import { authenticate } from '../middleware/auth.js'
 import { revokeSession, revokeAllUserSessions } from '../services/session.js'
@@ -12,7 +22,11 @@ import { AppError } from '../middleware/errorHandler.js'
 import { prisma } from '../lib/prisma.js'
 import { UserRole } from '../types/user.js'
 import { requestTelemetry } from '../middleware/telemetry.js'
-import { authRateLimiter } from '../middleware/rateLimiter.js'
+import { authRateLimiter, accountLoginLimiter } from '../middleware/rateLimiter.js'
+import { getEnv } from '../config/env.js'
+import { generateAccessToken } from '../lib/auth-utils.js'
+import { recordSession } from '../services/session.js'
+import { randomUUID } from 'node:crypto'
 
 export const authRouter = Router();
 authRouter.use(requestTelemetry);
@@ -23,40 +37,46 @@ const userIdOnlyLoginSchema = z.object({
   userId: z.string().uuid('userId must be a valid UUID'),
 })
 
-const userRoleUpdateSchema = z.object({
-  role: z.nativeEnum(UserRole),
-})
-
 const userIdParamSchema = z.object({
   id: z.string().uuid('id must be a valid UUID'),
 })
 
-const logoutSchema = z.object({
-  refreshToken: z.string().min(1, 'refreshToken must be a non-empty string.').max(4096, 'refreshToken is too long.').optional(),
-})
+const credentialIdSchema = z
+  .string()
+  .min(16, 'credentialId is too short.')
+  .max(1024, 'credentialId is too long.')
+  .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.')
 
-const webauthnAssertSchema = z.object({
-  nonce: z.string().uuid('nonce must be a valid UUID'),
-  credentialId: z
-    .string()
-    .min(16, 'credentialId is too short.')
-    .max(1024, 'credentialId is too long.')
-    .regex(/^[A-Za-z0-9_-]+$/, 'credentialId contains invalid characters.'),
-  publicKey: z
-    .string()
-    .min(1, 'publicKey is required.')
-    .max(8192, 'publicKey is too long.'),
+const webauthnRegisterSchema = z.object({
+  nonce: z.string().min(1, 'nonce is required.').max(256, 'nonce is too long.'),
+  credentialId: credentialIdSchema.optional(),
+  clientDataJSON: z.string().min(1, 'clientDataJSON is required.').max(16384, 'clientDataJSON is too long.'),
+  attestationObject: z.string().min(1, 'attestationObject is required.').max(32768, 'attestationObject is too long.'),
 })
 
 /**
  * The userId-only login path is a development/testing helper that impersonates
- * a user by id without credentials. It must never be reachable in production,
- * where authentication must always be credential-based.
+ * a user by id without credentials. It must be explicitly enabled via
+ * ENABLE_MOCK_LOGIN=true and is forbidden in production (the env validation
+ * will fail startup if both NODE_ENV=production and ENABLE_MOCK_LOGIN=true).
  */
 const isMockLoginAllowed = (): boolean => {
-  const nodeEnv = process.env.NODE_ENV ?? 'development'
-  return nodeEnv !== 'production'
+  if (process.env.NODE_ENV === 'production') return false
+  const raw = process.env.ENABLE_MOCK_LOGIN
+  if (raw !== undefined) {
+    return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase())
+  }
+  try {
+    const env = getEnv()
+    return env.ENABLE_MOCK_LOGIN === true
+  } catch {
+    return false
+  }
 }
+
+// Mock-login tokens are real, short-lived access tokens. Keep the recorded
+// session lifetime in sync with the access-token TTL (15 minutes by default).
+const MOCK_LOGIN_TOKEN_TTL_MS = 15 * 60 * 1000
 
 const authUserSelect = {
   id: true,
@@ -96,10 +116,10 @@ authRouter.post('/register', authJson, authRateLimiter, async (req, res, next) =
     }
 })
 
-authRouter.post('/login', authJson, async (req, res, next) => {
+authRouter.post('/login', authJson, authRateLimiter, accountLoginLimiter, async (req, res, next) => {
     if (req.body.userId && !req.body.email && !req.body.password) {
         if (!isMockLoginAllowed()) {
-            return next(AppError.forbidden('Mock login is disabled outside development environments'))
+            return next(AppError.forbidden('Mock login is disabled'))
         }
 
         const result = userIdOnlyLoginSchema.safeParse(req.body)
@@ -121,9 +141,21 @@ authRouter.post('/login', authJson, async (req, res, next) => {
           throw error
         }
 
+        // Issue a real JWT so the token works with `authenticate`-protected
+        // routes such as GET /api/vaults. This mirrors the credential login
+        // path: a jti is embedded and the matching session row is recorded,
+        // so the token is revocable via POST /api/auth/logout.
+        const jti = randomUUID()
+        const accessToken = generateAccessToken({
+          userId: updatedUser.id,
+          role: updatedUser.role,
+          jti,
+        })
+        await recordSession(updatedUser.id, jti, new Date(Date.now() + MOCK_LOGIN_TOKEN_TTL_MS))
+
         const auditLog = await createAuditLog({
           actor_user_id: updatedUser.id,
-          action: "auth.login",
+          action: "auth.mock_login_used",
           target_type: "user",
           target_id: updatedUser.id,
           metadata: {
@@ -134,7 +166,7 @@ authRouter.post('/login', authJson, async (req, res, next) => {
 
         res.status(200).json({
           user: formatAuthUser(updatedUser),
-          token: `mock-token-${updatedUser.id}`,
+          token: accessToken,
           auditLogId: auditLog.id,
         });
         return;
@@ -150,6 +182,9 @@ authRouter.post('/login', authJson, async (req, res, next) => {
         res.json(data)
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Invalid credentials'
+        // Mark the response for the account limiter: a failed login should NOT
+        // skip the account rate limit (only successful logins are skipped via
+        // skipSuccessfulRequests: true in the limiter config)
         return next(AppError.unauthorized(message))
     }
 })
@@ -164,6 +199,9 @@ authRouter.post('/refresh', authJson, authRateLimiter, async (req, res, next) =>
         const data = await AuthService.refresh(result.data.refreshToken)
         res.json(data)
     } catch (error) {
+        if (error instanceof AppError) {
+            return next(error)
+        }
         return next(AppError.unauthorized(error instanceof Error ? error.message : 'Invalid refresh token'))
     }
 })
@@ -206,6 +244,41 @@ authRouter.post('/logout-all', authenticate, async (req: Request, res: Response,
   res.json({ message: "Successfully logged out from all devices" });
 });
 
+authRouter.post(
+  '/change-password',
+  authJson,
+  authenticate,
+  authRateLimiter,
+  accountLoginLimiter,
+  async (req: Request, res: Response, next: NextFunction) => {
+    const userId = req.user?.userId
+    if (!userId) {
+      return next(AppError.unauthorized('Unauthorized'))
+    }
+
+    const result = changePasswordSchema.safeParse(req.body)
+    if (!result.success) {
+      return next(AppError.validation('Validation failed', result.error.format()))
+    }
+
+    try {
+      const user = await AuthService.changePassword(
+        userId,
+        result.data.currentPassword,
+        result.data.newPassword,
+        { keepJti: req.user?.jti },
+      )
+      res.status(200).json({ message: 'Password changed successfully', user })
+    } catch (error) {
+      if (error instanceof AppError) {
+        return next(error)
+      }
+      const message = error instanceof Error ? error.message : 'Password change failed'
+      return next(AppError.badRequest(message))
+    }
+  },
+);
+
 authRouter.post('/webauthn/challenge', authenticate, async (req, res, next) => {
   if (!req.user?.userId) {
     return next(AppError.unauthorized('Unauthorized'))
@@ -215,15 +288,56 @@ authRouter.post('/webauthn/challenge', authenticate, async (req, res, next) => {
   res.status(200).json(challenge)
 })
 
+authRouter.post('/webauthn/register/challenge', authenticate, async (req, res, next) => {
+  if (!req.user?.userId) {
+    return next(AppError.unauthorized('Unauthorized'))
+  }
+
+  const challenge = await AuthService.issueWebAuthnRegistrationChallenge(req.user.userId)
+  res.status(200).json(challenge)
+})
+
+authRouter.post('/webauthn/register', authJson, authenticate, async (req, res, next) => {
+  if (!req.user?.userId) {
+    return next(AppError.unauthorized('Unauthorized'))
+  }
+
+  const bodyResult = webauthnRegisterSchema.safeParse(req.body)
+  if (!bodyResult.success) {
+    return next(AppError.validation('Validation failed', bodyResult.error.format()))
+  }
+
+  const validated = bodyResult.data
+  const result = await AuthService.verifyWebAuthnRegistration({
+    nonce: validated.nonce,
+    userId: req.user.userId,
+    ...(validated.credentialId ? { credentialId: validated.credentialId } : {}),
+    clientDataJSON: validated.clientDataJSON,
+    attestationObject: validated.attestationObject,
+  })
+
+  if (!result.registered || !result.credentialId) {
+    return next(AppError.badRequest('Invalid WebAuthn registration'))
+  }
+
+  res.status(201).json({ success: true, credentialId: result.credentialId })
+})
+
 authRouter.post('/webauthn/assert', authJson, authenticate, async (req, res, next) => {
-  const { nonce, credentialId, publicKey } = req.body as { nonce?: string; credentialId?: string; publicKey?: string }
-  if (!req.user?.userId || !nonce || !credentialId || !publicKey) {
+  const { nonce, credentialId, clientDataJSON, authenticatorData, signature } = req.body as {
+    nonce?: string
+    credentialId?: string
+    clientDataJSON?: string
+    authenticatorData?: string
+    signature?: string
+  }
+  if (!req.user?.userId || !nonce || !credentialId || !clientDataJSON || !authenticatorData || !signature) {
     return next(AppError.badRequest('Missing WebAuthn assertion data'))
   }
 
-  // Strict boundary validation: nonce must be a UUID, credential material must
+  // Strict boundary validation: nonce must be a UUID, assertion material must
   // be bounded and well-formed so oversized or malformed assertions are
-  // rejected before they reach the credential store.
+  // rejected before they reach verification.
   const bodyResult = webauthnAssertSchema.safeParse(req.body)
   if (!bodyResult.success) {
     return next(AppError.validation('Validation failed', bodyResult.error.format()))
@@ -231,13 +345,22 @@ authRouter.post('/webauthn/assert', authJson, authenticate, async (req, res, nex
 
   const validated = bodyResult.data
 
-  const recorded = await AuthService.recordStepUpAssertion(validated.nonce, req.user.userId)
-  if (!recorded) {
+  // Assertions never register credentials: the credential must already exist
+  // and the signature is verified against its stored public key.
+  const result = await AuthService.verifyStepUpAssertion({
+    nonce: validated.nonce,
+    userId: req.user.userId,
+    credentialId: validated.credentialId,
+    clientDataJSON: validated.clientDataJSON,
+    authenticatorData: validated.authenticatorData,
+    signature: validated.signature,
+  })
+
+  if (!result.stepUpSessionId) {
     return next(AppError.unauthorized('Invalid or expired step-up assertion'))
   }
 
-  await AuthService.registerWebAuthnCredential(req.user.userId, validated.credentialId, validated.publicKey)
-  res.status(200).json({ success: true })
+  res.status(200).json({ success: true, stepUpSessionId: result.stepUpSessionId })
 })
 
 authRouter.post('/users/:id/role', requireJson, authenticate, requireStepUp(), async (req, res, next) => {

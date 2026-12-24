@@ -121,6 +121,10 @@ export const httpMetricsMiddleware = (
   res: Response,
   next: NextFunction,
 ): void => {
+  // Health/readiness checks are mounted at /api/health (and versioned as
+  // /api/v1/health) — see src/app-bootstrap.ts. '/health' and '/ready' are
+  // kept for any bare-path deployments, but the real route needs the /api
+  // (and /api/v1) prefix or this exclusion silently never matches (#1263).
   if (isExcluded(req.path)) {
     return next();
   }

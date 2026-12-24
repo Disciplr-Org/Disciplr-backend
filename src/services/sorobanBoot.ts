@@ -31,7 +31,11 @@ export interface SorobanBootResult {
 
 const log = (level: 'info' | 'warn' | 'error', event: string, data: Record<string, unknown> = {}): void => {
   const entry = { level, service: 'disciplr-backend', component: 'soroban-boot', event, ts: new Date().toISOString(), ...data }
-  level === 'error' ? console.error(JSON.stringify(entry)) : console.log(JSON.stringify(entry))
+  if (level === 'error') {
+    console.error(JSON.stringify(entry))
+  } else {
+    console.log(JSON.stringify(entry))
+  }
 }
 
 /**

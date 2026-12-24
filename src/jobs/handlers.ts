@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto'
 import { NotificationService } from '../services/notifications/factory.js'
 import { processJob as processExportJob } from '../services/exportQueue.js'
-import type { EnqueueOptions, JobHandler, JobHandlerRegistry, JobPayloadByType, JobType } from './types.js'
+import type { EnqueueOptions, JobHandlerRegistry, JobPayloadByType, JobType } from './types.js'
 import { TransactionETLService } from '../services/transactionETL.js'
 import { MilestoneEmbeddingSource, ReindexCursorStore } from '../services/evidenceReindex.js'
 import { EmbeddingProvider } from '../services/embeddingProvider.js'
@@ -17,11 +16,20 @@ import {
   processDeferredReminders,
 } from '../services/vaultExpiry.service.js'
 import { cleanupExpiredSessions } from '../services/session.js'
-import { purgeSoftDeletedVaults } from '../services/retention.js'
-import { createAuditLog } from '../lib/audit-logs.js'
+import { cleanupExpiredStepUpNonces } from '../services/stepUpStore.js'
+import { runSavedSearch, hashResultSet } from '../routes/orgVaults.js'
+import { isNotificationEnabled } from '../models/notificationPreferences.js'
+import { cleanupExpiredRotationGrace } from '../services/apiKeys.js'
+import {
+  purgeSoftDeletedVaults,
+  purgeProcessedOutbox,
+  purgeDeliveryAttempts,
+} from '../services/retention.js'
 import { relayOutboxBatch } from '../services/outboxRelay.js'
 import { runReindexBatches } from '../services/evidenceReindex.js'
-import { renderOrgAnalyticsSnapshot } from '../services/analytics.service.js'
+import { renderOrgAnalyticsSnapshot, updateAnalyticsSummary } from '../services/analytics.service.js'
+import { analyticsRecomputePayloadSchema } from '../lib/validation.js'
+import { invalidate, invalidatePrefix } from '../lib/cache.js'
 import {
   saveOrgReport,
   getAllOrgIds,
@@ -195,12 +203,43 @@ export const createDefaultJobHandlers = (
   }
 
   jobHandlers['analytics.recompute'] = async (payload, context) => {
-    await sleep(120)
-    const entity = payload.entityId ?? 'all'
-    const reason = payload.reason ?? 'unspecified'
+    const startedAt = Date.now()
+    const validatedPayload = analyticsRecomputePayloadSchema.parse(payload)
+    const reason = validatedPayload.reason ?? 'unspecified'
+
+    if (validatedPayload.scope === 'global') {
+      await updateAnalyticsSummary()
+      logJob(
+        'analytics.recompute',
+        `scope=global recomputed=1 invalidations=1 duration_ms=${Date.now() - startedAt} reason=${reason} attempt=${context.attempt}`,
+      )
+      return
+    }
+
+    if (validatedPayload.scope === 'user') {
+      throw new Error('Analytics recompute for user scope is not supported')
+    }
+
+    const entityId = validatedPayload.entityId
+    if (!entityId) {
+      throw new Error('entityId is required for vault scope')
+    }
+
+    const vault = await db('vaults')
+      .select('organization_id')
+      .where({ id: entityId })
+      .first()
+    const orgId = vault?.organization_id ?? undefined
+    await invalidate(`vault:${entityId}`, orgId)
+    await invalidate(`vault:${entityId}:org`)
+    if (orgId) {
+      await invalidatePrefix('analytics:', orgId)
+    }
+    await invalidate('analytics:overall')
+
     logJob(
       'analytics.recompute',
-      `scope=${payload.scope} entity=${entity} reason=${reason} attempt=${context.attempt}`,
+      `scope=vault entity=${entityId} invalidations=${orgId ? 4 : 3} duration_ms=${Date.now() - startedAt} reason=${reason} attempt=${context.attempt}`,
     )
   }
 
@@ -215,9 +254,19 @@ export const createDefaultJobHandlers = (
   jobHandlers['sessions.cleanup'] = async (payload, context) => {
     const batchSize = payload.batchSize ?? 1000
     const deleted = await cleanupExpiredSessions(batchSize)
+    const deletedStepUpNonces = await cleanupExpiredStepUpNonces(batchSize)
     logJob(
       'sessions.cleanup',
-      `deleted=${deleted} batchSize=${batchSize} attempt=${context.attempt}`,
+      `deleted=${deleted} deletedStepUpNonces=${deletedStepUpNonces} batchSize=${batchSize} attempt=${context.attempt}`,
+    )
+  }
+
+  jobHandlers['apiKeys.cleanup'] = async (payload, context) => {
+    const batchSize = payload.batchSize ?? 1000
+    const cleared = await cleanupExpiredRotationGrace(batchSize)
+    logJob(
+      'apiKeys.cleanup',
+      `cleared=${cleared} batchSize=${batchSize} attempt=${context.attempt}`,
     )
   }
 
@@ -311,24 +360,14 @@ export const createDefaultJobHandlers = (
         skipped += 1
         continue
       }
-      const report = await renderOrgAnalyticsSnapshot(orgId)
-      const key = `analytics/${orgId}/${createHash('sha256').update(`${orgId}:${context.jobId}`).digest('hex')}.json`
-      const buffer = Buffer.from(JSON.stringify(report))
+      const snapshot = await renderOrgAnalyticsSnapshot(orgId)
+      const key = `analytics/${orgId}/${new Date().toISOString()}.json`
+      const body = Buffer.from(JSON.stringify(snapshot))
       if (s3Config) {
-        await uploadToS3(s3Config, key, buffer, 'application/json')
-        await saveOrgReport({
-          orgId,
-          s3Key: key,
-          snapshotAt: report.snapshotAt,
-          sizeBytes: buffer.byteLength,
-        })
+        await uploadToS3(s3Config, key, body, 'application/json')
+        await saveOrgReport({ orgId, s3Key: key, snapshotAt: new Date().toISOString(), sizeBytes: body.length })
       } else {
-        await saveOrgReport({
-          orgId,
-          localBuffer: buffer,
-          snapshotAt: report.snapshotAt,
-          sizeBytes: buffer.byteLength,
-        })
+        await saveOrgReport({ orgId, localBuffer: new Uint8Array(body), snapshotAt: new Date().toISOString(), sizeBytes: body.length })
       }
       generated += 1
     }
@@ -339,16 +378,88 @@ export const createDefaultJobHandlers = (
   }
 
   jobHandlers['retention.purge'] = async (payload, context) => {
-    const result = await purgeSoftDeletedVaults(payload.organizationId, payload.batchSize)
+    const purged = await purgeSoftDeletedVaults(payload.organizationId, payload.batchSize)
+    const deletedOutbox = await purgeProcessedOutbox({ batchSize: payload.batchSize })
+    const deletedDeliveryAttempts = await purgeDeliveryAttempts({ batchSize: payload.batchSize })
     logJob(
       'retention.purge',
-      `org=${payload.organizationId} deletedVaults=${result.deletedVaults} deletedMilestones=${result.deletedMilestones} attempt=${context.attempt}`,
+      `purged=${purged} deletedOutbox=${deletedOutbox} deletedDeliveryAttempts=${deletedDeliveryAttempts} attempt=${context.attempt}`,
     )
   }
 
   jobHandlers['saved-search.evaluate'] = async (payload, context) => {
-    // Placeholder for saved-search evaluation
-    logJob('saved-search.evaluate', `evaluated=${payload.searchId} attempt=${context.attempt}`)
+    const batchSize = Math.min(Math.max(payload.batchSize ?? 20, 1), 100)
+    const now = new Date()
+
+    await db.transaction(async (trx: any) => {
+      let query = trx('org_vault_searches as s')
+        .join('organizations as o', 'o.id', 's.org_id')
+        .where('s.alerts_enabled', true)
+        .where(function (this: any) {
+          this.whereNull('s.last_evaluated_at').orWhereRaw(
+            "s.last_evaluated_at <= NOW() - (s.alert_frequency_ms * interval '1 millisecond')",
+          )
+        })
+        .select('s.*')
+
+      if (payload.searchId) query = query.where('s.id', payload.searchId)
+
+      const searches = await query
+        .orderBy('s.last_evaluated_at', 'asc', 'nulls', 'first')
+        .limit(batchSize)
+        .forUpdate('s')
+        .skipLocked()
+
+      if (searches.length === 0) {
+        logJob('saved-search.evaluate', `evaluated=0 attempt=${context.attempt}`)
+        return
+      }
+
+      const orgIds = [...new Set(searches.map((search: any) => search.org_id as string))]
+      const preferenceRows: Array<{ organization_id: string; category: string; enabled: boolean }> = await trx('org_notification_preferences')
+        .whereIn('organization_id', orgIds)
+        .where('channel', 'email')
+        .whereIn('category', ['saved_search_match', ''])
+        .select('organization_id', 'category', 'enabled')
+
+      for (const search of searches as any[]) {
+        const ids = await runSavedSearch(search.org_id, search.query_definition)
+        const hash = hashResultSet(ids)
+        const previousHash = search.last_result_hash as string | null
+        const changed = previousHash !== hash
+
+        await trx('org_vault_searches')
+          .where({ id: search.id })
+          .update({
+            last_evaluated_at: now,
+            last_result_hash: hash,
+            last_matching_ids: JSON.stringify(ids),
+            updated_at: now,
+          })
+
+        if (!changed || !search.alert_recipient) continue
+
+        const orgRows = preferenceRows.filter((row) => row.organization_id === search.org_id)
+        const categoryPreference = orgRows.find((row) => row.category === 'saved_search_match')
+        const channelPreference = orgRows.find((row) => row.category === '')
+        const enabled = categoryPreference?.enabled ?? channelPreference?.enabled ?? true
+        if (!enabled) continue
+
+        const recipient = String(search.alert_recipient)
+        const subject = `New matches for saved search: ${search.name}`
+        const body = `${ids.length} vault${ids.length === 1 ? '' : 's'} currently match this saved search.`
+
+        if (enqueueJob) {
+          enqueueJob('notification.send', { recipient, subject, body }, {
+            idempotencyKey: `saved-search:${search.id}:${hash}`,
+          })
+        } else if (await isNotificationEnabled(search.org_id, 'saved_search_match', 'email')) {
+          await notificationService.send(recipient, subject, body)
+        }
+      }
+    })
+
+    logJob('saved-search.evaluate', `evaluated=${payload.searchId ?? 'all'} batchSize=${batchSize} attempt=${context.attempt}`)
   }
 
   return jobHandlers

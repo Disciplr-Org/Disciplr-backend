@@ -7,7 +7,7 @@ import { createJobsRouter } from './routes/jobs.js'
 import { BackgroundJobSystem } from './jobs/system.js'
 import { authRouter } from './routes/auth.js'
 import { analyticsRouter } from './routes/analytics.js'
-import { authRateLimiter, healthRateLimiter, vaultsRateLimiter } from './middleware/rateLimiter.js'
+import { healthRateLimiter, vaultsRateLimiter } from './middleware/rateLimiter.js'
 import { createExportRouter } from './routes/exports.js'
 import { configureExportJobRepository, configureDlqRepository, createKnexExportJobRepository, createKnexDlqRepository } from './services/exportQueue.js'
 import { configureOrgQuotaRepository, createKnexOrgQuotaRepository } from './services/exportQuota.js'
@@ -18,17 +18,17 @@ import { milestonesRouter } from './routes/milestones.js'
 import { orgVaultsRouter } from './routes/orgVaults.js'
 import { orgAnalyticsRouter } from './routes/orgAnalytics.js'
 import { orgMembersRouter } from './routes/orgMembers.js'
+import { organizationsRouter } from './routes/organizations.js'
 import { adminRouter } from './routes/admin.js'
 import { adminVerifiersRouter } from './routes/adminVerifiers.js'
-import { adminWebhooksRouter, adminVaultReplayRouter } from './routes/adminWebhooks.js'
+import { adminVaultReplayRouter, adminWebhooksRouter } from './routes/adminWebhooks.js'
 import { verificationsRouter } from './routes/verifications.js'
-import { apiKeysRouter, getApiKeyUsageHandler } from './routes/apiKeys.js'
+import { apiKeyUsageRouter, apiKeysRouter } from './routes/apiKeys.js'
 import { oauthRouter } from './routes/oauth.js'
-import { authenticate } from './middleware/auth.js'
-import { requireOrgAccess } from './middleware/orgAuth.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { notificationPreferencesRouter } from './routes/notificationPreferences.js'
 import { webhookRouter } from './routes/webhooks.js' // Fixed to singular to avoid TS2724
+import enterpriseRouter from './routes/enterpriseRoutes.js'
 import { graphqlRouter } from './routes/graphql.js'
 import { createNotificationService, NotificationService } from './services/notifications/factory.js'
 import { withRequestPrisma } from './middleware/withRequestPrisma.js'
@@ -79,20 +79,25 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/transactions', '/api/v1/transactions', transactionsRouter)
   mountVersionedRoute(app, '/api/analytics', '/api/v1/analytics', analyticsRouter)
   mountVersionedRoute(app, '/api/privacy', '/api/v1/privacy', privacyRouter)
+  mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', organizationsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgVaultsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgAnalyticsRouter)
   mountVersionedRoute(app, '/api/orgs', '/api/v1/orgs', orgAnalyticsRouter)
   mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', orgMembersRouter)
   mountVersionedRoute(app, '/api/orgs', '/api/v1/orgs', orgMembersRouter)
+  mountVersionedRoute(app, '/api/orgs/:orgId/api-keys/usage', '/api/v1/orgs/:orgId/api-keys/usage', apiKeyUsageRouter)
   mountVersionedRoute(app, '/api/organizations/:orgId/graphql', '/api/v1/organizations/:orgId/graphql', graphqlRouter)
   mountVersionedRoute(app, '/api/admin', '/api/v1/admin', adminRouter)
   mountVersionedRoute(app, '/api/admin/verifiers', '/api/v1/admin/verifiers', adminVerifiersRouter)
   mountVersionedRoute(app, '/api/admin/webhooks', '/api/v1/admin/webhooks', adminWebhooksRouter)
+  mountVersionedRoute(app, '/api/admin/vaults', '/api/v1/admin/vaults', adminVaultReplayRouter)
   mountVersionedRoute(app, '/api/verifications', '/api/v1/verifications', verificationsRouter)
   mountVersionedRoute(app, '/api/api-keys', '/api/v1/api-keys', apiKeysRouter)
+  mountVersionedRoute(app, '/api/oauth', '/api/v1/oauth', oauthRouter)
   mountVersionedRoute(app, '/api/notifications', '/api/v1/notifications', notificationsRouter)
   mountVersionedRoute(app, '/api/users/me/notification-preferences', '/api/v1/users/me/notification-preferences', notificationPreferencesRouter)
   mountVersionedRoute(app, '/api/webhooks', '/api/v1/webhooks', webhookRouter)
+  mountVersionedRoute(app, '/api/enterprise', '/api/v1/enterprise', enterpriseRouter)
 
   // Catch-all 404 and uniform error shape – must be registered after all routes.
   app.use(notFound);

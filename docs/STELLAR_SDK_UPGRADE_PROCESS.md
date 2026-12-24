@@ -6,7 +6,7 @@ The Stellar SDK is a critical dependency for Soroban contract interaction and ho
 
 ## Test Suite
 
-**File:** [stellarSdkRegression.test.ts](../stellarSdkRegression.test.ts)
+**File:** [src/tests/stellarSdk.regression.test.ts](../src/tests/stellarSdk.regression.test.ts)
 
 The regression suite pins the following SDK exports to detect breaking changes:
 
@@ -29,17 +29,17 @@ The regression suite pins the following SDK exports to detect breaking changes:
 
 ### Single Run
 ```bash
-npm test -- stellarSdkRegression.test.ts
+npm test -- src/tests/stellarSdk.regression.test.ts
 ```
 
 ### Watch Mode
 ```bash
-npm test -- stellarSdkRegression.test.ts --watch
+npm test -- src/tests/stellarSdk.regression.test.ts --watch
 ```
 
 ### Verbose Output
 ```bash
-npm test -- stellarSdkRegression.test.ts --verbose
+npm test -- src/tests/stellarSdk.regression.test.ts --verbose
 ```
 
 ### In CI
@@ -48,7 +48,7 @@ The test is automatically included in the default Jest run:
 npm test
 ```
 
-All tests in `**/*.test.ts` are executed, including this suite.
+All tests in `**/src/**/*.test.ts` are executed, including this suite.
 
 ## Upgrade Procedure
 
@@ -77,7 +77,7 @@ npm install @stellar/stellar-sdk@^14.6.0
 ### 3. Run the Regression Suite
 
 ```bash
-npm test -- stellarSdkRegression.test.ts
+npm test -- src/tests/stellarSdk.regression.test.ts
 ```
 
 **Expected outcome:** All 34 tests pass.
@@ -154,7 +154,7 @@ Received: Method expects different format
 **Migration steps:**
 1. Review the new SDK API documentation
 2. Update decoding logic in `src/services/eventParser.ts`
-3. Adjust test constants in `stellarSdkRegression.test.ts` to match new signatures
+3. Adjust test constants in `src/tests/stellarSdk.regression.test.ts` to match new signatures
 
 ### Transaction Builder Changes
 
@@ -188,7 +188,7 @@ Received: Returns a different shape or throws different errors
 
 When adopting new SDK features for Soroban or event processing:
 
-1. Add export symbol assertions to `stellarSdkRegression.test.ts`
+1. Add export symbol assertions to `src/tests/stellarSdk.regression.test.ts`
 2. Add roundtrip or integration tests for the new feature
 3. Document the feature usage in the relevant service file
 4. Include test coverage in the PR
@@ -232,7 +232,7 @@ The tests make network calls to `https://example.com` which will fail. This is e
 
 If network timeouts occur:
 ```bash
-npm test -- stellarSdkRegression.test.ts --testTimeout=15000
+npm test -- src/tests/stellarSdk.regression.test.ts --testTimeout=15000
 ```
 
 ### Invalid contract ID errors

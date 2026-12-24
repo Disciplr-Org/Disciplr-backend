@@ -116,7 +116,7 @@ describe('eventParser scval decoding — malformed payloads are typed errors, no
 
   it('returns a typed parse error for an unexpected (non-map) scval type', () => {
     // A bare u32 scalar decodes to a number, not the object the parser expects.
-    const scalarXdr = nativeToScVal(42, { type: 'u32' }).toXDR('base64')
+    const scalarXdr = nativeToScVal(42, { type: 'u32' }).toXdr('base64')
     const rawEvent = createRawHorizonEvent(
       'vault_created',
       {},

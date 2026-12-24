@@ -340,7 +340,7 @@ npm test -- tests/admin.dbmetrics.test.ts
 **Actions:**
 1. Check application logs for long-running queries
 2. Review slow query results for optimization opportunities
-3. Consider increasing pool size (`max` parameter in db/index.ts)
+3. Consider increasing pool size (`max` parameter in `src/db/index.ts`)
 4. Check for connection leaks (not being returned to pool)
 
 ### Scenario 2: High Slow Query Count

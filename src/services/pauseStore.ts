@@ -1,3 +1,9 @@
+import { createRequire } from 'node:module'
+
+// ESM module: `require` is not defined globally, so build one for the
+// optional, lazily-loaded ioredis dependency.
+const require = createRequire(import.meta.url)
+
 const GLOBAL_PAUSE_KEY = 'webhook_delivery:global_pause'
 
 let sharedRedisClient: any | undefined
@@ -57,4 +63,8 @@ export const closePauseStore = async (): Promise<void> => {
     await sharedRedisClient.quit()
     sharedRedisClient = undefined
   }
+}
+
+export const __setPauseStoreRedisClientForTests = (client: typeof sharedRedisClient): void => {
+  sharedRedisClient = client
 }

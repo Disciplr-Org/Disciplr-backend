@@ -27,7 +27,7 @@ cp -R "${SNAPSHOT_DIR}/." "${EXPECTED_SNAPSHOTS}/"
 echo "Running cargo test in ${CONTRACT_DIR} ..."
 (
   cd "${CONTRACT_DIR}"
-  cargo test 2>&1
+  cargo test -p accountability_vault 2>&1
 )
 
 # ── 2. Regen mode: overwrite committed snapshots and exit ──────────────────────

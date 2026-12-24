@@ -249,8 +249,7 @@ Coverage includes:
 
 ### Property-Based Invariants
 
-`src/tests/privacy-logger.test.ts` also uses `fast-check` with at least 100
-generated cases per property to enforce:
+`src/tests/logger.redact.test.ts` covers redaction invariants including:
 
 - Sensitive keys are redacted at every nesting depth.
 - Safe objects without sensitive keys or PII-pattern values remain deep-equal.

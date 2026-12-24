@@ -283,10 +283,10 @@ Pagination is handled by utilities in `src/utils/pagination.ts`:
 
 ### Contract Testing
 
-All list endpoints have contract tests in their respective test files:
+List endpoint coverage currently lives in:
 
-- `src/routes/vaults.test.ts` - Vault list contract tests
-- `src/routes/transactions.test.ts` - Transaction list contract tests
-- `src/routes/analytics.milestones.test.ts` - Analytics contract tests
+- `api/__tests__/vaults.test.mjs` - Vault list tests
+- `api/__tests__/transactions.test.mjs` - Transaction list tests
+- Dedicated Express route contract tests for analytics milestones are not currently present.
 
 The reusable contract test helper is at `src/tests/helpers/listContract.ts`.

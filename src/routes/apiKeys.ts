@@ -15,10 +15,10 @@ import {
 } from '../services/apiKeys.js'
 import { formatValidationError } from '../lib/validation.js'
 import { createAuditLog } from '../lib/audit-logs.js'
-import { ApiScope } from '../types/auth.js'
+import { apiKeyIdParamSchema, createApiKeySchema } from '../lib/apiCredentialSchemas.js'
 import { getOrganizationById } from '../services/organization.js'
 import { getOrgMembership } from '../services/membership.js'
-import db from '../db/index.js'
+import { requireOrgAccess } from '../middleware/orgAuth.js'
 
 export const apiKeysRouter = Router()
 
@@ -28,31 +28,15 @@ apiKeysRouter.use(express.json({ limit: 16384 }))
 
 const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 100
-const MAX_LABEL_LENGTH = 100
-const MAX_SCOPES_COUNT = 20
 
 const apiKeysJson = requireJson({ maxBytes: 16 * 1024 })
 
-const createApiKeySchema = z.object({
-  label: z
-    .string()
-    .trim()
-    .min(1, 'label is required.')
-    .max(MAX_LABEL_LENGTH, `label must be at most ${MAX_LABEL_LENGTH} characters.`),
-  scopes: z
-    .array(z.nativeEnum(ApiScope))
-    .min(1, 'At least one scope is required.')
-    .max(MAX_SCOPES_COUNT, `scopes must have at most ${MAX_SCOPES_COUNT} items.`)
-    .refine((scopes) => new Set(scopes).size === scopes.length, 'scopes must not contain duplicates.'),
-  orgId: z.string().trim().uuid('orgId must be a UUID.').optional(),
-})
-
-const apiKeyIdParamSchema = z.object({
-  id: z.string().trim().uuid('id must be a UUID.'),
-})
-
 const orgIdParamSchema = z.object({
   orgId: z.string().trim().uuid('orgId must be a UUID.'),
+})
+
+const rotateApiKeyBodySchema = z.object({
+  graceSeconds: z.number().int().min(0).max(3600).optional(),
 })
 
 
@@ -69,7 +53,7 @@ apiKeysRouter.get('/', async (req, res) => {
   const { limit, offset } = parsePagination(req.query)
   // NOTE: The service currently returns all keys. We bound the response size here.
   const allKeys = await listApiKeysForUser(userId)
-  const page = allKeys.slice(offset, offset + limit).map(({ keyHash: _keyHash, ...publicRecord }) => publicRecord)
+  const page = allKeys.slice(offset, offset + limit).map(({ keyHash: _keyHash, previousKeyHash: _prevHash, ...publicRecord }) => publicRecord)
   res.json({
     apiKeys: page,
     pagination: { limit, offset, total: allKeys.length },
@@ -84,7 +68,7 @@ apiKeysRouter.post('/', apiKeysJson, apiKeyRateLimiter, async (req, res, next) =
     return
   }
 
-  const { label, scopes, orgId } = parseResult.data
+  const { label, scopes, orgId, expiresAt } = parseResult.data
 
   // Server-side ownership verification: never trust a client-supplied orgId.
   // The key may only be bound to an org the caller actually belongs to.
@@ -113,16 +97,17 @@ apiKeysRouter.post('/', apiKeysJson, apiKeyRateLimiter, async (req, res, next) =
     orgId,
     label,
     scopes,
+    expiresAt: expiresAt ?? null,
   })
 
-  const { keyHash: _keyHash, ...publicRecord } = record
+  const { keyHash: _keyHash, previousKeyHash: _prevHash, ...publicRecord } = record
   res.status(201).json({
     apiKey,
     apiKeyMeta: publicRecord,
   })
 })
 
-apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, res, next) => {
+apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, res) => {
   const userId = req.user!.userId
   const paramsResult = apiKeyIdParamSchema.safeParse(req.params)
   if (!paramsResult.success) {
@@ -130,9 +115,18 @@ apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, re
     return
   }
 
+  const bodyResult = rotateApiKeyBodySchema.safeParse(req.body ?? {})
+  if (!bodyResult.success) {
+    res.status(400).json(formatValidationError(bodyResult.error))
+    return
+  }
+
+  const { graceSeconds } = bodyResult.data
+
   const rotated = await rotateApiKey({
     apiKeyId: paramsResult.data.id,
     userId,
+    graceSeconds,
   })
 
   if (!rotated) {
@@ -145,10 +139,15 @@ apiKeysRouter.post('/:id/rotate', apiKeysJson, apiKeyRateLimiter, async (req, re
     action: 'api_key.rotated',
     target_type: 'api_key',
     target_id: rotated.record.id,
-    metadata: { label: rotated.record.label, scopes: rotated.record.scopes },
+    metadata: {
+      label: rotated.record.label,
+      scopes: rotated.record.scopes,
+      graceSeconds: graceSeconds ?? 300,
+      previousValidUntil: rotated.record.previousValidUntil,
+    },
   }).catch((err) => console.error('Failed to write audit log:', err))
 
-  const { keyHash: _keyHash, ...publicRecord } = rotated.record
+  const { keyHash: _keyHash, previousKeyHash: _prevHash, ...publicRecord } = rotated.record
   res.status(200).json({
     apiKey: rotated.apiKey,
     apiKeyMeta: publicRecord,
@@ -178,7 +177,7 @@ apiKeysRouter.post('/:id/revoke', apiKeyRateLimiter, requireStepUp(), async (req
     metadata: { label: record.label, scopes: record.scopes },
   }).catch((err) => console.error('Failed to write audit log:', err))
 
-  const { keyHash: _keyHash, ...publicRecord } = record
+  const { keyHash: _keyHash, previousKeyHash: _prevHash, ...publicRecord } = record
   res.json({ apiKeyMeta: publicRecord })
 })
 
@@ -224,6 +223,7 @@ export const getApiKeyUsageHandler = async (req: Request, res: Response, next: N
     scopes: publicRecord.scopes,
     createdAt: publicRecord.createdAt,
     revokedAt: publicRecord.revokedAt,
+    expiresAt: publicRecord.expiresAt ?? null,
     lastUsedAt: publicRecord.lastUsedAt ?? null,
     requestCount: publicRecord.requestCount ?? 0,
     lastIp: publicRecord.lastIp ?? null,
@@ -231,3 +231,12 @@ export const getApiKeyUsageHandler = async (req: Request, res: Response, next: N
 
   res.json({ usage })
 }
+
+export const apiKeyUsageRouter = Router({ mergeParams: true })
+
+apiKeyUsageRouter.get(
+  '/',
+  authenticate,
+  requireOrgAccess('owner', 'admin'),
+  getApiKeyUsageHandler,
+)
