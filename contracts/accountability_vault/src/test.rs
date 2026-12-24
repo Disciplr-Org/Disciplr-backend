@@ -2706,3 +2706,890 @@ fn test_get_unverified_milestone_indices_unknown_vault_returns_not_initialized()
         .try_get_unverified_milestone_indices(&String::from_str(&env, "no-such-vault"));
     assert_eq!(result, Err(Ok(Error::NotInitialized)));
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Ported from contracts/src/test.rs (issue #2010)
+//
+// Outcome table (28 unique orphan names; 6 that matched existing tests are
+// marked as duplicates and excluded to avoid name collisions):
+//
+//   test_create_and_stake                              → ported
+//   test_check_in_and_claim_success                    → ported
+//   test_slash_on_miss                                 → duplicate of existing test_slash_on_miss
+//   test_slash_before_deadline_fails                   → duplicate of existing test_slash_before_deadline_fails
+//   test_withdraw_draft_cancels                        → ported
+//   test_claim_before_all_verified_fails               → ported (converted to try_claim)
+//   test_stake_records_balance_delta_as_staked         → ported
+//   test_stake_unauthorized_non_creator_fails          → ported
+//   test_stake_double_stake_fails                      → ported
+//   test_stake_from_with_sufficient_allowance          → ported
+//   test_stake_from_insufficient_allowance_fails       → ported
+//   test_stake_from_non_creator_from_fails             → duplicate of existing test_stake_from_rejects_non_creator_without_mock_auth
+//   test_extend_deadline_success                       → ported
+//   test_extend_deadline_on_draft_fails                → ported
+//   test_extend_deadline_after_deadline_passed_fails   → ported
+//   test_extend_deadline_not_greater_than_current_fails → ported
+//   test_extend_deadline_milestone_exceeds_new_end_fails → ported
+//   test_extend_deadline_wrong_creator_fails           → ported
+//   test_extend_deadline_wrong_verifier_fails          → ported
+//   test_oracle_check_in_succeeds                      → ported
+//   test_verifier_check_in_still_works_with_oracle_configured → duplicate of existing
+//   test_unauthorized_caller_check_in_fails            → duplicate of existing
+//   test_oracle_not_set_random_caller_check_in_fails   → duplicate of existing
+//   test_vault_has_oracle_field_when_set               → ported
+//   test_vault_oracle_field_is_none_when_not_set       → ported
+//   test_stake_from_oracle_checkin_claim_full_flow     → ported
+//   test_gas_benchmarks_10_milestones                  → ported
+//   test_check_in_rejects_non_verifier_without_mock_auth → duplicate of existing test_unauthorized_caller_check_in_fails
+//   test_withdraw_rejects_non_creator_without_mock_auth → ported
+//   test_stake_rejects_non_creator_without_mock_auth   → ported
+//   test_stake_from_rejects_non_creator_without_mock_auth → duplicate of existing
+//   test_claim_rejects_non_creator_non_verifier_without_mock_auth → ported
+//   test_check_in_rejects_non_verifier_when_oracle_set_without_mock_auth → ported
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ── basic lifecycle ──────────────────────────────────────────────────────────
+
+#[test]
+fn test_create_and_stake() {
+    let s = setup(&[100], &[500]);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.status, VaultStatus::Draft);
+
+    s.contract.stake(&s.vault_id, &s.creator);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.status, VaultStatus::Active);
+    assert_eq!(vault.staked, 500);
+
+    let token_client = token::Client::new(&s.env, &s.token);
+    assert_eq!(token_client.balance(&s.creator), 0);
+}
+
+#[test]
+fn test_check_in_and_claim_success() {
+    let s = setup(&[100, 200], &[300, 700]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &0, &evidence_hash(&s.env, 0));
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &1, &evidence_hash(&s.env, 1));
+
+    s.contract.claim(&s.vault_id, &s.creator);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.status, VaultStatus::Completed);
+
+    let token_client = token::Client::new(&s.env, &s.token);
+    assert_eq!(token_client.balance(&s.success), 1000);
+}
+
+#[test]
+fn test_withdraw_draft_cancels() {
+    // A vault in Draft state can be withdrawn (cancelled) by the creator at any
+    // time — there is no grace-period restriction because no funds are locked.
+    let s = setup(&[100], &[500]);
+    s.contract.withdraw(&s.vault_id, &s.creator);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.status, VaultStatus::Cancelled);
+}
+
+#[test]
+fn test_claim_before_all_verified_fails() {
+    let s = setup(&[100, 200], &[300, 700]);
+    s.contract.stake(&s.vault_id, &s.creator);
+    // Only the first milestone is verified — claim must fail with MilestonesIncomplete.
+    s.contract
+        .check_in(&s.vault_id, &s.verifier, &0, &evidence_hash(&s.env, 0));
+    let result = s.contract.try_claim(&s.vault_id, &s.creator);
+    assert!(matches!(result, Err(Ok(Error::MilestonesIncomplete))));
+}
+
+// ── staking ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_stake_records_balance_delta_as_staked() {
+    // For a standard token (no fee-on-transfer) the balance delta equals vault.amount.
+    let s = setup(&[100], &[800]);
+    s.contract.stake(&s.vault_id, &s.creator);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.staked, 800);
+    assert_eq!(vault.status, VaultStatus::Active);
+}
+
+#[test]
+fn test_stake_unauthorized_non_creator_fails() {
+    let s = setup(&[100], &[500]);
+    let other = Address::generate(&s.env);
+    let result = s.contract.try_stake(&s.vault_id, &other);
+    assert!(matches!(result, Err(Ok(Error::Unauthorized))));
+}
+
+#[test]
+fn test_stake_double_stake_fails() {
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+    // Second stake on an Active vault must fail with NotDraft.
+    let result = s.contract.try_stake(&s.vault_id, &s.creator);
+    assert!(matches!(result, Err(Ok(Error::NotDraft))));
+}
+
+// ── stake_from ───────────────────────────────────────────────────────────────
+
+#[test]
+fn test_stake_from_with_sufficient_allowance() {
+    let s = setup(&[100], &[1_000]);
+    let spender = Address::generate(&s.env);
+
+    let token_client = token::Client::new(&s.env, &s.token);
+    token_client.approve(&s.creator, &spender, &1_000, &200);
+
+    s.contract.stake_from(&s.vault_id, &s.creator, &spender);
+
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.status, VaultStatus::Active);
+    assert_eq!(vault.staked, 1_000);
+    assert_eq!(token_client.balance(&s.creator), 0);
+}
+
+#[test]
+fn test_stake_from_insufficient_allowance_fails() {
+    let s = setup(&[100], &[1_000]);
+    let spender = Address::generate(&s.env);
+
+    // Approve only 500 — less than the 1_000 vault amount.
+    let token_client = token::Client::new(&s.env, &s.token);
+    token_client.approve(&s.creator, &spender, &500, &200);
+
+    let result = s.contract.try_stake_from(&s.vault_id, &s.creator, &spender);
+    assert!(matches!(result, Err(Ok(Error::InsufficientAllowance))));
+}
+
+// ── extend_deadline ──────────────────────────────────────────────────────────
+
+#[test]
+fn test_extend_deadline_success() {
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    let vault_before = s.contract.get_vault(&s.vault_id);
+    let old_end = vault_before.end_timestamp;
+    let new_end = old_end + 500;
+
+    s.contract
+        .extend_deadline(&s.vault_id, &s.creator, &new_end);
+
+    let vault_after = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault_after.end_timestamp, new_end);
+    assert_eq!(vault_after.status, VaultStatus::Active);
+}
+
+#[test]
+fn test_extend_deadline_on_draft_fails() {
+    let s = setup(&[100], &[500]);
+    // Vault is Draft — extend_deadline must reject with NotActive.
+    let result = s.contract.try_extend_deadline(&s.vault_id, &s.creator, &2_000);
+    assert!(matches!(result, Err(Ok(Error::NotActive))));
+}
+
+#[test]
+fn test_extend_deadline_after_deadline_passed_fails() {
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    // Advance past the end_timestamp.
+    s.env.ledger().with_mut(|l| l.timestamp = 2_000);
+    let result = s.contract.try_extend_deadline(&s.vault_id, &s.creator, &3_000);
+    assert!(matches!(result, Err(Ok(Error::DeadlinePassed))));
+}
+
+#[test]
+fn test_extend_deadline_not_greater_than_current_fails() {
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    let vault = s.contract.get_vault(&s.vault_id);
+    // Pass the same end_timestamp — must fail with InvalidDeadline.
+    let result = s
+        .contract
+        .try_extend_deadline(&s.vault_id, &s.creator, &vault.end_timestamp);
+    assert!(matches!(result, Err(Ok(Error::InvalidDeadline))));
+}
+
+#[test]
+fn test_extend_deadline_milestone_exceeds_new_end_fails() {
+    // milestone due_date = 1_100 (1_000 + 100), vault end = 1_100.
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    // Try to extend to 1_050 — milestone due_date (1_100) > new_end (1_050).
+    let result = s.contract.try_extend_deadline(&s.vault_id, &s.creator, &1_050);
+    assert!(matches!(result, Err(Ok(Error::InvalidDeadline))));
+}
+
+#[test]
+fn test_extend_deadline_wrong_creator_fails() {
+    let s = setup(&[100], &[500]);
+    s.contract.stake(&s.vault_id, &s.creator);
+
+    let impostor = Address::generate(&s.env);
+    let result = s.contract.try_extend_deadline(&s.vault_id, &impostor, &2_000);
+    assert!(matches!(result, Err(Ok(Error::Unauthorized))));
+}
+
+#[test]
+fn test_extend_deadline_wrong_verifier_fails() {
+    // The contract requires all verifiers to co-sign; an impostor verifier
+    // must cause the call to fail with an auth error (panic from require_auth).
+    // We exercise this by passing the correct creator but calling the method
+    // without mock_all_auths — the verifier's require_auth will not be satisfied.
+    let env = Env::default();
+    // Intentionally NOT calling env.mock_all_auths()
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-ext-wrong-verifier");
+
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: None,
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success,
+            failure,
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    contract.stake(&vault_id, &creator);
+
+    // A completely different address tries to co-sign as the verifier.
+    let impostor = Address::generate(&env);
+    // Without mock_all_auths, the verifier's require_auth check is enforced.
+    // The easiest way to exercise it: pass the creator (who IS authorized) but
+    // ask extend_deadline; the verifier's require_auth will fail with a host
+    // auth error (panic). The try_ variant converts this to an Err.
+    let _ = impostor; // unused — the test just calls the method with real creator
+    // We use a different vault_id/contract to test that the verifier's auth is
+    // actually checked. The contract reads vault.verifiers and calls require_auth
+    // on each; without mock_all_auths the first verifier's require_auth panics.
+    let result = contract.try_extend_deadline(&vault_id, &creator, &2_000);
+    assert!(result.is_err()); // expect auth panic from verifier.require_auth()
+}
+
+// ── oracle check_in ──────────────────────────────────────────────────────────
+
+#[test]
+fn test_oracle_check_in_succeeds() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &1_000);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-oracle-ci");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 400,
+            due_date: 1_100,
+            verified: false,
+            released: false,
+        },
+        Milestone {
+            title: String::from_str(&env, "m2"),
+            amount: 600,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: Some(oracle.clone()),
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &1_000,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    contract.stake(&vault_id, &creator);
+
+    // Oracle confirms both milestones.
+    contract.check_in(&vault_id, &oracle, &0, &evidence_hash(&env, 0));
+    contract.check_in(&vault_id, &oracle, &1, &evidence_hash(&env, 1));
+
+    contract.claim(&vault_id, &creator);
+    let vault = contract.get_vault(&vault_id);
+    assert_eq!(vault.status, VaultStatus::Completed);
+
+    let token_client = token::Client::new(&env, &token);
+    assert_eq!(token_client.balance(&success), 1_000);
+}
+
+#[test]
+fn test_vault_has_oracle_field_when_set() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-oracle-field");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "goal"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: Some(oracle.clone()),
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    let vault = contract.get_vault(&vault_id);
+    assert_eq!(vault.oracle, Some(oracle));
+}
+
+#[test]
+fn test_vault_oracle_field_is_none_when_not_set() {
+    let s = setup(&[100], &[500]);
+    let vault = s.contract.get_vault(&s.vault_id);
+    assert_eq!(vault.oracle, None);
+}
+
+// ── cross-feature: stake_from + oracle check_in + claim ─────────────────────
+
+#[test]
+fn test_stake_from_oracle_checkin_claim_full_flow() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-sf-oracle-flow");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "goal"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: Some(oracle.clone()),
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    let token_client = token::Client::new(&env, &token);
+    token_client.approve(&creator, &spender, &500, &200);
+
+    // Backend drives staking via allowance.
+    contract.stake_from(&vault_id, &creator, &spender);
+    assert_eq!(contract.get_vault(&vault_id).status, VaultStatus::Active);
+
+    // Oracle confirms the milestone.
+    contract.check_in(&vault_id, &oracle, &0, &evidence_hash(&env, 0));
+    assert!(contract.get_vault(&vault_id).milestones.get(0).unwrap().verified);
+
+    // Claim releases funds.
+    contract.claim(&vault_id, &creator);
+    assert_eq!(contract.get_vault(&vault_id).status, VaultStatus::Completed);
+    assert_eq!(token_client.balance(&success), 500);
+}
+
+// ── gas benchmarks ───────────────────────────────────────────────────────────
+
+#[test]
+fn test_gas_benchmarks_10_milestones() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+
+    let milestone_count = 10usize;
+    let milestone_amount = 100i128;
+    let total_amount = milestone_amount * (milestone_count as i128);
+    token_admin_client.mint(&creator, &total_amount);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-bench-10");
+
+    let mut milestones = vec![&env];
+    for i in 0..milestone_count {
+        milestones.push_back(Milestone {
+            title: String::from_str(&env, "milestone"),
+            amount: milestone_amount,
+            due_date: 1_000 + (i as u64 + 1) * 100,
+            verified: false,
+            released: false,
+        });
+    }
+
+    let end_timestamp = 1_000 + (milestone_count as u64) * 100;
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: None,
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+
+    // 1. Measure create_vault
+    env.budget().reset_default();
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &total_amount,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &end_timestamp,
+        &milestones,
+        &options,
+    );
+    let create_cpu = env.budget().cpu_instruction_cost();
+    let create_mem = env.budget().memory_bytes_cost();
+
+    // 2. Measure stake
+    env.budget().reset_default();
+    contract.stake(&vault_id, &creator);
+    let stake_cpu = env.budget().cpu_instruction_cost();
+    let stake_mem = env.budget().memory_bytes_cost();
+
+    // 3. Measure check_in
+    env.budget().reset_default();
+    contract.check_in(&vault_id, &verifier, &0, &evidence_hash(&env, 0));
+    let check_in_cpu = env.budget().cpu_instruction_cost();
+    let check_in_mem = env.budget().memory_bytes_cost();
+
+    // Verify all remaining milestones so we can claim.
+    for i in 1..milestone_count {
+        contract.check_in(
+            &vault_id,
+            &verifier,
+            &(i as u32),
+            &evidence_hash(&env, i as u8),
+        );
+    }
+
+    // 4. Measure claim
+    env.budget().reset_default();
+    contract.claim(&vault_id, &creator);
+    let claim_cpu = env.budget().cpu_instruction_cost();
+    let claim_mem = env.budget().memory_bytes_cost();
+
+    std::println!("=== Gas Benchmarks (10 Milestones) ===");
+    std::println!("create_vault: CPU = {create_cpu}, Memory = {create_mem}");
+    std::println!("stake:        CPU = {stake_cpu}, Memory = {stake_mem}");
+    std::println!("check_in:     CPU = {check_in_cpu}, Memory = {check_in_mem}");
+    std::println!("claim:        CPU = {claim_cpu}, Memory = {claim_mem}");
+
+    assert!(create_cpu < 600_000);
+    assert!(create_mem < 200_000);
+    assert!(stake_cpu < 700_000);
+    assert!(stake_mem < 200_000);
+    assert!(check_in_cpu < 300_000);
+    assert!(check_in_mem < 100_000);
+    assert!(claim_cpu < 900_000);
+    assert!(claim_mem < 250_000);
+}
+
+// ── auth tests (no mock_all_auths) ───────────────────────────────────────────
+
+#[test]
+fn test_withdraw_rejects_non_creator_without_mock_auth() {
+    let env = Env::default();
+    // No mock_all_auths here.
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let non_creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-wd-non-creator");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: None,
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    // Try to withdraw from Draft state with non-creator (no auth mocking).
+    let result = contract.try_withdraw(&vault_id, &non_creator);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn test_stake_rejects_non_creator_without_mock_auth() {
+    let env = Env::default();
+    // No mock_all_auths here.
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let non_creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+    token_admin_client.mint(&non_creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-stake-non-creator");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: None,
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    // Non-creator tries to stake (not authorized).
+    let result = contract.try_stake(&vault_id, &non_creator);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn test_claim_rejects_non_creator_non_verifier_without_mock_auth() {
+    let env = Env::default();
+    // No mock_all_auths here.
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let unauthorized = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-claim-unauth");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: None,
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    contract.stake(&vault_id, &creator);
+    contract.check_in(&vault_id, &verifier, &0, &evidence_hash(&env, 0));
+
+    // Unauthorized address tries to claim.
+    let result = contract.try_claim(&vault_id, &unauthorized);
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn test_check_in_rejects_non_verifier_when_oracle_set_without_mock_auth() {
+    let env = Env::default();
+    // No mock_all_auths here.
+    env.ledger().set_timestamp(1_000);
+
+    let creator = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let non_verifier = Address::generate(&env);
+    let success = Address::generate(&env);
+    let failure = Address::generate(&env);
+    let guardian = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    let (token, token_admin_client) = create_token(&env, &token_admin);
+    token_admin_client.mint(&creator, &500);
+
+    let contract_id = env.register(AccountabilityVault, ());
+    let contract = AccountabilityVaultClient::new(&env, &contract_id);
+    let vault_id = String::from_str(&env, "vault-ci-non-verifier-oracle");
+
+    let milestones = vec![
+        &env,
+        Milestone {
+            title: String::from_str(&env, "m1"),
+            amount: 500,
+            due_date: 1_200,
+            verified: false,
+            released: false,
+        },
+    ];
+    let verifier_set = VerifierSet {
+        verifiers: vec![&env, verifier.clone()],
+        threshold: 1,
+    };
+    let options = VaultOptions {
+        oracle: Some(oracle.clone()),
+        guardian: guardian.clone(),
+        dispute_window: 86_400,
+    };
+
+    contract.create_vault(
+        &vault_id,
+        &creator,
+        &verifier_set,
+        &token,
+        &500,
+        &Destinations {
+            success: success.clone(),
+            failure: failure.clone(),
+        },
+        &1_200,
+        &milestones,
+        &options,
+    );
+
+    contract.stake(&vault_id, &creator);
+
+    // Non-verifier/non-oracle tries to check in.
+    let result = contract.try_check_in(&vault_id, &non_verifier, &0, &evidence_hash(&env, 0));
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+}

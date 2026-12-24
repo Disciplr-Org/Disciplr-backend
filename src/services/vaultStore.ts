@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { appendVaultOutboxEvent } from "./outboxRelay.js";
+import { createAuditLog } from "../lib/audit-logs.js";
 import { getPgPool } from "../db/pool.js";
 import type {
   CreateVaultInput,
@@ -215,6 +217,12 @@ export const createVaultWithMilestones = async (
         ],
       );
     }
+
+    await appendVaultOutboxEvent(client, {
+      eventType: "vault.created",
+      organizationId: orgId,
+      data: { vaultId },
+    });
 
     const vault: PersistedVault = {
       ...mapVaultRow(vaultResult.rows[0]),
@@ -776,6 +784,7 @@ export type CancelVaultResult =
 
 export const cancelVaultById = async (
   id: string,
+  actorUserId?: string,
 ): Promise<CancelVaultResult> => {
   const pool = getPgPool();
   if (!pool) {
@@ -812,8 +821,8 @@ export const cancelVaultById = async (
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const vaultRes = await client.query<{ status: string }>(
-      "SELECT status FROM vaults WHERE id = $1 FOR UPDATE",
+    const vaultRes = await client.query<{ status: string; organization_id: string | null }>(
+      "SELECT status, organization_id FROM vaults WHERE id = $1 FOR UPDATE",
       [id],
     );
 
@@ -835,6 +844,25 @@ export const cancelVaultById = async (
     await client.query("UPDATE vaults SET status = 'cancelled' WHERE id = $1", [
       id,
     ]);
+
+    const organizationId = vaultRes.rows[0].organization_id;
+    await appendVaultOutboxEvent(client, {
+      eventType: "vault.cancelled",
+      organizationId,
+      data: { vaultId: id, previousStatus: vaultStatus },
+    });
+
+    if (actorUserId) {
+      await createAuditLog({
+        actor_user_id: actorUserId,
+        action: "vault.cancelled",
+        target_type: "vault",
+        target_id: id,
+        organization_id: organizationId ?? undefined,
+        metadata: { previousStatus: vaultStatus, actor: actorUserId },
+      }, client);
+    }
+
     await client.query("COMMIT");
 
     const vault = await getVaultById(id);
