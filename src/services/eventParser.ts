@@ -71,7 +71,7 @@ function decodePayloadRecord(xdrData: string): DecodedPayload | null {
 
 function decodeScValRecord(xdrData: string, context: string): DecodedPayload | null {
   try {
-    const scVal = xdr.ScVal.fromXDR(xdrData, 'base64')
+    const scVal = xdr.ScVal.fromXdr(xdrData, 'base64')
     const nativeVal = scValToNative(scVal)
     if (nativeVal && typeof nativeVal === 'object' && !Array.isArray(nativeVal)) {
       return nativeVal as DecodedPayload
@@ -514,7 +514,7 @@ function parseDeadlineExtendedPayload(
   let nativeVal: unknown = decoded
   if (!nativeVal) {
     try {
-      nativeVal = scValToNative(xdr.ScVal.fromXDR(xdrData, 'base64'))
+      nativeVal = scValToNative(xdr.ScVal.fromXdr(xdrData, 'base64'))
     } catch (error) {
       console.error('Error parsing deadline_extended payload XDR:', error)
       return null

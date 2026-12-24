@@ -117,7 +117,7 @@ describe('eventParser deterministic routing and validation', () => {
       {},
       {
         topic: ['deadline_extended', vaultId],
-        value: { xdr: nativeToScVal([oldEnd, newEnd], { type: 'u64' }).toXDR('base64') }
+        value: { xdr: nativeToScVal([oldEnd, newEnd], { type: 'u64' }).toXdr('base64') }
       }
     )
 
