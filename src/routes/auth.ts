@@ -5,12 +5,13 @@ import {
   registerSchema,
   loginSchema,
   refreshSchema,
+  changePasswordSchema,
   logoutSchema,
   webauthnAssertSchema,
   userRoleUpdateSchema,
 } from '../lib/validation.js'
 
-export { refreshSchema, logoutSchema, webauthnAssertSchema, userRoleUpdateSchema }
+export { refreshSchema, changePasswordSchema, logoutSchema, webauthnAssertSchema, userRoleUpdateSchema }
 import { createAuditLog } from '../lib/audit-logs.js'
 import { authenticate } from '../middleware/auth.js'
 import { revokeSession, revokeAllUserSessions } from '../services/session.js'
@@ -242,6 +243,41 @@ authRouter.post('/logout-all', authenticate, async (req: Request, res: Response,
   await revokeAllUserSessions(userId);
   res.json({ message: "Successfully logged out from all devices" });
 });
+
+authRouter.post(
+  '/change-password',
+  authJson,
+  authenticate,
+  authRateLimiter,
+  accountLoginLimiter,
+  async (req: Request, res: Response, next: NextFunction) => {
+    const userId = req.user?.userId
+    if (!userId) {
+      return next(AppError.unauthorized('Unauthorized'))
+    }
+
+    const result = changePasswordSchema.safeParse(req.body)
+    if (!result.success) {
+      return next(AppError.validation('Validation failed', result.error.format()))
+    }
+
+    try {
+      const user = await AuthService.changePassword(
+        userId,
+        result.data.currentPassword,
+        result.data.newPassword,
+        { keepJti: req.user?.jti },
+      )
+      res.status(200).json({ message: 'Password changed successfully', user })
+    } catch (error) {
+      if (error instanceof AppError) {
+        return next(error)
+      }
+      const message = error instanceof Error ? error.message : 'Password change failed'
+      return next(AppError.badRequest(message))
+    }
+  },
+);
 
 authRouter.post('/webauthn/challenge', authenticate, async (req, res, next) => {
   if (!req.user?.userId) {
