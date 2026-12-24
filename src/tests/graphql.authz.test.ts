@@ -19,8 +19,8 @@
  *  - vaults connection scoped to calling org
  *  - vaults connection for a second org returns only that org's vaults
  *  - vaults connection exposes pageInfo with hasNextPage / endCursor
- *  - Nested vault.validations are scoped to org vault ids
- *  - Nested milestone.validations are scoped to org vault ids
+ *  - Nested vault.validations are scoped to target IDs owned by the org
+ *  - Nested milestone.validations are scoped to target IDs owned by the org
  *  - Vault.analytics returns org-scoped totals, never global (getAnalyticsByPeriod not called)
  *  - root orgAnalytics returns org-scoped totals
  *  - root orgAnalytics rejects unsupported period with BAD_USER_INPUT
@@ -65,6 +65,8 @@ const ALL_VERIFICATIONS = [
 
 const mockListVaultsByOrg = jest.fn<any>()
 const mockGetVaultById = jest.fn<any>()
+const mockListOrgScopedTargetIds = jest.fn<any>()
+const mockListVerifications = jest.fn<any>()
 
 jest.unstable_mockModule('../services/vaultStore.js', () => ({
   listVaultsByOrg: mockListVaultsByOrg,
@@ -94,7 +96,8 @@ jest.unstable_mockModule('../services/orgAnalytics.js', () => ({
 }))
 
 jest.unstable_mockModule('../services/verifiers.js', () => ({
-  listVerifications: jest.fn<any>().mockResolvedValue(ALL_VERIFICATIONS),
+  listOrgScopedTargetIds: mockListOrgScopedTargetIds,
+  listVerifications: mockListVerifications,
 }))
 
 // Stub auth middleware — the middleware layer is tested in the negative-case
@@ -208,12 +211,21 @@ const vaultPage = (vaults: typeof ALL_VAULTS[number][], hasNextPage = false) => 
 describe('GraphQL org-scoped authorization', () => {
   beforeEach(() => {
     // By default, return the org-filtered page for whatever orgId is requested.
-    mockListVaultsByOrg.mockImplementation((orgId: string) =>
+    mockListVaultsByOrg.mockReset().mockImplementation((orgId: string) =>
       Promise.resolve(vaultPage(ALL_VAULTS.filter(v => v.orgId === orgId))),
     )
-    mockGetVaultById.mockImplementation((id: string) =>
+    mockGetVaultById.mockReset().mockImplementation((id: string) =>
       Promise.resolve(ALL_VAULTS.find(v => v.id === id) ?? null),
     )
+    mockListOrgScopedTargetIds.mockReset().mockImplementation((orgId: string, targetIds: string[]) => {
+      const ownedIds = new Set(
+        ALL_VAULTS
+          .filter(v => v.orgId === orgId)
+          .flatMap(v => [v.id, ...v.milestones.map(m => m.id)]),
+      )
+      return Promise.resolve(targetIds.filter(id => ownedIds.has(id)))
+    })
+    mockListVerifications.mockReset().mockResolvedValue(ALL_VERIFICATIONS)
   })
 
   // --- Middleware layer: unauthenticated / non-member ---
@@ -303,19 +315,15 @@ describe('GraphQL org-scoped authorization', () => {
       id: 'vault-a2', orgId: ORG_A, amount: '999', status: 'active',
       createdAt: '2023-12-31T00:00:00.000Z', milestones: [],
     }
-    // The context builder calls listVaultsByOrg to seed vault IDs (with limit=100,
-    // no cursor) — return a single-page result for that call.
-    // The resolver calls it with limit=2 and no cursor — return the paginated result.
+    // The resolver calls listVaultsByOrg with limit=2 and no cursor.
     mockListVaultsByOrg.mockImplementation((_orgId: string, limit: number) => {
       if (limit === 2) {
-        // Resolver call — simulate a page with a next page
         return Promise.resolve({
           vaults: [VAULT_A1, VAULT_A2],
           nextCursor: 'some-opaque-cursor',
           hasNextPage: true,
         })
       }
-      // Context-builder call (limit=100) — single page, no more
       return Promise.resolve(vaultPage([VAULT_A1, VAULT_A2]))
     })
     const app = buildContextApp(ORG_A)
@@ -341,6 +349,58 @@ describe('GraphQL org-scoped authorization', () => {
     const verIds: string[] = res.body.data.vault.validations.map((v: any) => v.id)
     expect(verIds).toContain('ver-1')       // vault-a1 ∈ org-a ✓
     expect(verIds).not.toContain('ver-3')   // vault-b1 ∈ org-b ✗
+    expect(mockGetVaultById).toHaveBeenCalledTimes(1)
+    expect(mockListOrgScopedTargetIds).toHaveBeenCalledTimes(1)
+    expect(mockListVerifications).toHaveBeenCalledTimes(1)
+    expect(mockListVaultsByOrg).not.toHaveBeenCalled()
+  })
+
+  it('returns no verifications when the batch contains no IDs owned by the org', async () => {
+    mockListOrgScopedTargetIds.mockResolvedValueOnce([])
+
+    const app = buildContextApp(ORG_A)
+    const res = await gqlPost(app, ORG_A, '{ vault(id: "vault-a1") { validations { id } } }')
+
+    expect(res.status).toBe(200)
+    expect(res.body.errors).toBeUndefined()
+    expect(res.body.data.vault.validations).toEqual([])
+    expect(mockListVerifications).not.toHaveBeenCalled()
+  })
+
+  it('returns verifications for vaults beyond the former 5,000-ID preload cap', async () => {
+    const vault5001 = {
+      id: 'vault-5001', orgId: ORG_A, amount: '1000', status: 'active',
+      createdAt: '2024-01-01T00:00:00.000Z', milestones: [],
+    }
+    mockGetVaultById.mockResolvedValueOnce(vault5001)
+    mockListOrgScopedTargetIds.mockImplementationOnce((orgId: string, targetIds: string[]) =>
+      Promise.resolve(orgId === ORG_A ? targetIds : []),
+    )
+    mockListVerifications.mockResolvedValueOnce([
+      {
+        id: 'ver-5001',
+        targetId: 'vault-5001',
+        verifierUserId: 'user-x',
+        result: 'approved',
+        evidenceHash: null,
+        disputed: false,
+        timestamp: '2024-01-01T00:00:00Z',
+      },
+    ])
+
+    const app = buildContextApp(ORG_A)
+    const res = await gqlPost(app, ORG_A, '{ vault(id: "vault-5001") { validations { id targetId } } }')
+
+    expect(res.status).toBe(200)
+    expect(res.body.errors).toBeUndefined()
+    expect(res.body.data.vault.validations).toEqual([
+      { id: 'ver-5001', targetId: 'vault-5001' },
+    ])
+    expect(mockGetVaultById).toHaveBeenCalledTimes(1)
+    expect(mockListOrgScopedTargetIds).toHaveBeenCalledTimes(1)
+    expect(mockListVerifications).toHaveBeenCalledTimes(1)
+    expect(mockListOrgScopedTargetIds).toHaveBeenCalledWith(ORG_A, ['vault-5001'])
+    expect(mockListVaultsByOrg).not.toHaveBeenCalled()
   })
 
   it('nested milestone.validations are scoped to org vault ids', async () => {

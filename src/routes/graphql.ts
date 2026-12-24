@@ -15,7 +15,8 @@ import { graphqlCostRule } from './graphqlCost.js'
 import DataLoader from 'dataloader'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { getVaultById, listVaultsByOrg } from '../services/vaultStore.js'
-import { listVerifications, VerificationRecord } from '../services/verifiers.js'
+import { listOrgScopedTargetIds, listVerifications } from '../services/verifiers.js'
+import type { VerificationRecord } from '../services/verifiers.js'
 import { getOrgAnalytics } from '../services/orgAnalytics.js'
 import { authenticate } from '../middleware/auth.js'
 import { encodeCursor } from '../utils/pagination.js'
@@ -53,12 +54,10 @@ function assertOrgScope(context: GqlContext, resourceOrgId: string | null | unde
 }
 
 // --- DataLoaders ---
-// Batch-fetch verifications by targetId (org-scoped: only load IDs from within the org).
-const createLoaders = (orgVaultIds: Set<string>) => ({
+// Batch-fetch verifications by targetId, scoping ownership in the batch query.
+const createLoaders = (orgId: string) => ({
   verificationsLoader: new DataLoader<string, VerificationRecord[]>(async (targetIds) => {
-    // Scope the DB fetch to only the targetIds requested in this batch that
-    // also belong to the current org — avoids a full-table scan.
-    const scopedIds = targetIds.filter((id) => orgVaultIds.has(id))
+    const scopedIds = await listOrgScopedTargetIds(orgId, [...targetIds])
     const verifications = scopedIds.length > 0
       ? await listVerifications(scopedIds)
       : []
@@ -291,8 +290,6 @@ const schema = new GraphQLSchema({ query: RootQuery })
 
 export const graphqlRouter = Router({ mergeParams: true })
 
-const MAX_ORG_VAULT_IDS = 5000
-
 graphqlRouter.use(
   authenticate,
   requireOrgAccess('admin', 'member', 'viewer'),
@@ -308,26 +305,10 @@ graphqlRouter.use(
         })
       }
 
-      // Fetch the org's vault IDs (and their milestone IDs) to seed DataLoader
-      // scope — org-scoped, so no full-table scan. We collect all pages to
-      // ensure the verificationsLoader is correctly scoped even for large orgs.
-      const orgVaultIds = new Set<string>()
-      let pageCursor: string | undefined
-      do {
-        const page = await listVaultsByOrg(orgId, 100, pageCursor)
-        for (const v of page.vaults) {
-          orgVaultIds.add(v.id)
-          // Also register milestone IDs so the DataLoader can surface
-          // verifications whose targetId is a milestone in this org.
-          for (const m of v.milestones) orgVaultIds.add(m.id)
-        }
-        pageCursor = page.nextCursor ?? undefined
-      } while (pageCursor && orgVaultIds.size < MAX_ORG_VAULT_IDS)
-
       return {
         user: raw?.user,
         orgId,
-        loaders: createLoaders(orgVaultIds),
+        loaders: createLoaders(orgId),
       } satisfies GqlContext
     },
     validationRules: [depthLimit(GRAPHQL_MAX_DEPTH), graphqlCostRule],
