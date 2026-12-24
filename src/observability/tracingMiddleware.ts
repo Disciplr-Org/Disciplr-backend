@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express'
 import { getTracer, parseTraceparent, serializeTraceparent, generateTraceId, generateSpanId, type TraceContext } from './tracing.js'
-import { transitionOperation, isTerminal } from './observabilityState.js'
+import { transitionOperation } from './observabilityState.js'
 
 /**
  * Augmented Express Request carrying trace context.

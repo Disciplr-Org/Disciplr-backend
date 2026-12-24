@@ -67,6 +67,8 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
 
   ;(req as any).correlationId = correlationId
   ;(req as any).logger = requestLogger
+  // Echo the correlation ID on every response so clients can quote it to support.
+  res.setHeader?.('X-Request-Id', correlationId)
 
   res.on('finish', () => {
     const durationMs = Date.now() - start
@@ -79,7 +81,14 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
       'debug'
 
     let forceLog = false
-    const env = getEnv()
+    let env
+    try {
+      env = getEnv()
+    } catch {
+      // Env is not initialized (e.g. in isolated unit tests) — skip logging
+      // rather than throwing from the response finish handler.
+      return
+    }
 
     if (env.ADMIN_API_KEY) {
       const debugTrace = req.headers['x-debug-trace'] as string | undefined

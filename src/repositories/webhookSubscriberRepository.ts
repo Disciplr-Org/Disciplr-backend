@@ -3,6 +3,59 @@ import type { WebhookSubscriber, BreakerState, BreakerStateValue } from '../serv
 import { FieldPolicy, parseFieldPolicy, DEFAULT_FIELD_POLICY } from '../utils/webhookFieldMasking.js'
 import { encryptField, decryptField, isEncrypted, DecryptionError } from '../lib/encryption.js'
 
+export interface WebhookDeliveryAttempt {
+  id: string
+  eventId: string
+  eventType: string
+  statusCode: number | null
+  success: boolean
+  latencyMs: number
+  error: string | null
+  attemptNumber: number
+  attemptedAt: string
+}
+
+export interface ListDeliveryAttemptsOptions {
+  limit?: number
+  cursor?: { attemptedAt: Date; id: string }
+  success?: boolean
+  eventType?: string
+}
+
+export interface ListDeliveryAttemptsResult {
+  attempts: WebhookDeliveryAttempt[]
+  hasMore: boolean
+}
+
+interface DeliveryAttemptRow {
+  id: string
+  subscriber_id: string
+  event_id: string
+  event_type: string
+  status_code: number | null
+  success: boolean
+  latency_ms: number
+  error: string | null
+  attempt_number: number
+  attempted_at: Date | string
+}
+
+function toDeliveryAttempt(row: DeliveryAttemptRow): WebhookDeliveryAttempt {
+  return {
+    id: row.id,
+    eventId: row.event_id,
+    eventType: row.event_type,
+    statusCode: row.status_code,
+    success: row.success,
+    latencyMs: row.latency_ms,
+    error: row.error,
+    attemptNumber: row.attempt_number,
+    attemptedAt: row.attempted_at instanceof Date
+      ? row.attempted_at.toISOString()
+      : new Date(row.attempted_at).toISOString(),
+  }
+}
+
 export interface DeliveryStats {
   attempt_count: number
   success_count: number
@@ -251,6 +304,27 @@ export class WebhookSubscriberRepository {
     return toSubscriber(rows[0])
   }
 
+  async update(
+    id: string,
+    organizationId: string,
+    patch: { url?: string; events?: string[]; active?: boolean },
+  ): Promise<WebhookSubscriber | null> {
+    const changes: Record<string, unknown> = {
+      updated_at: this.db.fn.now(),
+    }
+    if (patch.url !== undefined) changes.url = patch.url
+    if (patch.events !== undefined) changes.events = JSON.stringify(patch.events)
+    if (patch.active !== undefined) changes.active = patch.active
+
+    const rows = await this.db<SubscriberRow>('webhook_subscribers')
+      .where({ id, organization_id: organizationId })
+      .update(changes)
+      .returning('*')
+
+    if (rows.length === 0) return null
+    return toSubscriber(rows[0])
+  }
+
   /**
    * Rotates the signing secret for a subscriber.
    *
@@ -370,6 +444,46 @@ export class WebhookSubscriberRepository {
       .where({ subscriber_id: subscriberId })
       .del()
     return count > 0
+  }
+
+  /**
+   * Lists a subscriber's delivery attempts newest-first with keyset pagination
+   * on (attempted_at DESC, id DESC), served by idx_webhook_attempts_subscriber_time.
+   */
+  async listDeliveryAttempts(
+    subscriberId: string,
+    opts: ListDeliveryAttemptsOptions = {},
+  ): Promise<ListDeliveryAttemptsResult> {
+    const limit = Math.min(100, Math.max(1, opts.limit ?? 25))
+
+    let query = this.db<DeliveryAttemptRow>('webhook_delivery_attempts')
+      .where('subscriber_id', subscriberId)
+
+    if (opts.success !== undefined) {
+      query = query.where('success', opts.success)
+    }
+    if (opts.eventType) {
+      query = query.where('event_type', opts.eventType)
+    }
+    if (opts.cursor) {
+      const { attemptedAt, id } = opts.cursor
+      query = query.where(function () {
+        this.where('attempted_at', '<', attemptedAt).orWhere(function () {
+          this.where('attempted_at', '=', attemptedAt).andWhere('id', '<', id)
+        })
+      })
+    }
+
+    const rows = await query
+      .orderBy('attempted_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(limit + 1)
+
+    const hasMore = rows.length > limit
+    return {
+      attempts: rows.slice(0, limit).map(toDeliveryAttempt),
+      hasMore,
+    }
   }
 
   /**

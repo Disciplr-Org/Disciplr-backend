@@ -5,8 +5,7 @@ import express from 'express'
 import helmet from 'helmet'
 import { config } from './config/index.js'
 import { corsOptions } from './config/cors.js'
-import { privacyLogger } from './middleware/privacy-logger.js'
-import { csrfProtection } from './middleware/auth.js'
+import { requestLogger } from './middleware/requestLogger.js'
 import { AUTH_JSON_MAX_BYTES, JOBS_JSON_MAX_BYTES, OAUTH_JSON_MAX_BYTES } from './middleware/requestBodyLimits.js'
 import { adminRouter } from './routes/admin.js'
 import { notificationsRouter } from './routes/notifications.js'
@@ -40,6 +39,9 @@ export const app = express()
 }
 app.use(httpMetricsMiddleware);
 app.use(tracingMiddleware);
+// Access log + correlation ID. Mounted after tracingMiddleware and before the
+// routers so req.correlationId exists in every handler and on every response.
+app.use(requestLogger);
 
 // ---------------------------------------------------------------------------
 // Helmet — API-only hardened configuration
@@ -164,8 +166,6 @@ app.use((_req, res, next) => {
   res.setHeader('X-Timezone', 'UTC')
   next()
 })
-
-app.use(privacyLogger)
 
 // ── Core routes ─────────────────────────────────────────────────────────────
 mountVersionedRoute(app, '/api/admin', '/api/v1/admin', adminRouter)

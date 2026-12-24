@@ -3,6 +3,7 @@ import request from 'supertest'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import { AppError, ErrorCode, SorobanErrorCatalog, SorobanTimeoutError, errorHandler } from '../middleware/errorHandler.js'
 import { notFound } from '../middleware/notFound.js'
+import { requestLogger } from '../middleware/requestLogger.js'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -383,5 +384,52 @@ describe('notFound middleware', () => {
     expect(res.status).toBe(404)
     expect(res.body.error.message).toContain('POST')
     expect(res.body.error.message).toContain('/some-route')
+  })
+})
+
+// ─── Correlation ID propagation ───────────────────────────────────────────────
+
+describe('requestLogger + error envelope correlation ID', () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+  function buildLoggedApp() {
+    const app = express()
+    app.use(requestLogger)
+    app.use(notFound)
+    app.use(errorHandler)
+    return app
+  }
+
+  it('returns a generated UUID header and the same requestId in the 404 body', async () => {
+    const res = await request(buildLoggedApp()).get('/unknown-route')
+
+    expect(res.status).toBe(404)
+    expect(res.headers['x-request-id']).toMatch(UUID_RE)
+    expect(res.body.error.requestId).toBe(res.headers['x-request-id'])
+  })
+
+  it('echoes a valid inbound x-request-id in both header and body', async () => {
+    const res = await request(buildLoggedApp())
+      .get('/unknown-route')
+      .set('x-request-id', 'valid-req-123')
+
+    expect(res.status).toBe(404)
+    expect(res.headers['x-request-id']).toBe('valid-req-123')
+    expect(res.body.error.requestId).toBe('valid-req-123')
+  })
+
+  it('uses req.correlationId for AppError responses when the logger is mounted', async () => {
+    const app = express()
+    app.use(requestLogger)
+    app.get('/boom', (_req, _res, next) => {
+      next(AppError.badRequest('missing field'))
+    })
+    app.use(errorHandler)
+
+    const res = await request(app).get('/boom')
+
+    expect(res.status).toBe(400)
+    expect(res.headers['x-request-id']).toMatch(UUID_RE)
+    expect(res.body.error.requestId).toBe(res.headers['x-request-id'])
   })
 })

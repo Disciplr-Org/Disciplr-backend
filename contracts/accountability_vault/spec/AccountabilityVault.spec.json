@@ -7,14 +7,12 @@
                 "String",
                 "Address",
                 "VerifierSet",
-                "Option<Address>",
                 "Address",
                 "i128",
-                "Address",
-                "Address",
+                "Destinations",
                 "u64",
                 "Vec<Milestone>",
-                "Address"
+                "VaultOptions"
             ],
             "result": "Result<(), Error>"
         },
@@ -136,19 +134,11 @@
             "result": "Result<Vault, Error>"
         },
         {
-            "name": "reclaim_after_settlement",
+            "name": "get_unverified_milestone_indices",
             "params": [
-                "String",
-                "Address"
+                "String"
             ],
-            "result": "Result<(), Error>"
-        },
-        {
-            "name": "configure_window",
-            "params": [
-                "u64"
-            ],
-            "result": "()"
+            "result": "Result<Vec<u32>, Error>"
         },
         {
             "name": "dispute_milestone",

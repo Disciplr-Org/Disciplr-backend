@@ -6,6 +6,7 @@ import { orgReadRateLimiter, orgWriteRateLimiter } from '../middleware/rateLimit
 import { createAuditLog } from '../lib/audit-logs.js'
 import { AppError } from '../middleware/errorHandler.js'
 import {
+  listUserOrganizations,
   listOrgMemberships,
   createMembership,
   removeMembership,
@@ -17,6 +18,7 @@ import {
   InvitationAcceptedError,
   InvitationNotFoundError,
 } from '../services/membership.js'
+import { parseCursorPaginationParams } from '../utils/pagination.js'
 import type { OrgRole } from '../models/organizations.js'
 import db from '../db/index.js'
 import { buildNotificationProviderRegistry } from '../services/notifications/factory.js'
@@ -38,6 +40,33 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 export const orgMembersRouter = Router()
+
+// ─── GET /api/organizations ───────────────────────────────────────────────────
+// List organizations the authenticated caller belongs to, with effective role.
+
+orgMembersRouter.get(
+  '/',
+  authenticate,
+  orgReadRateLimiter,
+  async (req: Request, res: Response, next: NextFunction) => {
+    let limit: number | undefined
+    if (req.query.limit !== undefined) {
+      try {
+        limit = parseCursorPaginationParams(req).limit
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Invalid limit'
+        return next(AppError.badRequest(message))
+      }
+    }
+
+    try {
+      const organizations = await listUserOrganizations(req.user!.userId, { limit })
+      res.status(200).json({ organizations })
+    } catch {
+      return next(AppError.internal('Failed to list organizations.'))
+    }
+  },
+)
 
 // ─── GET /api/organizations/:orgId/members ────────────────────────────────────
 // Any member can list the org's membership roster.

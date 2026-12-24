@@ -1,9 +1,9 @@
 import { Knex } from 'knex'
-import { ParsedEvent, ProcessorConfig, ProcessingResult, BatchProcessingResult, VaultEventPayload, MilestoneEventPayload, ValidationEventPayload } from '../types/horizonSync.js'
+import { ParsedEvent, ProcessorConfig, ProcessingResult, BatchProcessingResult, VaultEventPayload, MilestoneEventPayload, ValidationEventPayload, DeadlineExtendedEventPayload } from '../types/horizonSync.js'
 import { retryWithBackoff, isRetryable } from '../utils/retry.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { IdempotencyService } from './idempotency.js'
-import { dispatchWebhookEvent, VAULT_LIFECYCLE_EVENTS } from './webhooks.js'
+import { VAULT_LIFECYCLE_EVENTS } from './webhooks.js'
 import { setEventThroughput } from '../routes/metrics.js'
 
 /** Extract organization_id from the vault referenced in the event payload. */
@@ -335,6 +335,9 @@ export class EventProcessor {
       case 'milestone_validated':
         await this.handleValidationEvent(event, trx)
         break
+      case 'deadline_extended':
+        await this.handleDeadlineExtendedEvent(event, trx)
+        break
       default:
         throw new Error(`Unknown event type: ${event.eventType}`)
     }
@@ -432,6 +435,53 @@ export class EventProcessor {
         .where({ id: payload.milestoneId })
         .update(updateFields)
     }
+  }
+
+  /**
+   * Applies an on-chain `deadline_extended` event to `vaults.end_date`.
+   *
+   * The contract only allows an extension while the vault is `Active`, so a
+   * non-active vault means the stored status is ahead of the chain. That event
+   * is recorded in `failed_events` instead of moving the deadline of a vault
+   * that can no longer use it.
+   *
+   * The update only moves the deadline forward (`end_date < newEndTimestamp`),
+   * so a replay or an out-of-order older event leaves the stored value alone.
+   */
+  private async handleDeadlineExtendedEvent(event: ParsedEvent, trx: Knex.Transaction): Promise<void> {
+    const payload = event.payload as DeadlineExtendedEventPayload
+
+    const vault = await trx('vaults')
+      .where({ id: payload.vaultId })
+      .select('id', 'status')
+      .first() as { id: string; status: string } | undefined
+
+    if (!vault) {
+      throw new DependencyNotFoundError(`Vault not found for deadline extension: ${payload.vaultId}`)
+    }
+
+    if (vault.status !== 'active') {
+      const existing = await trx('failed_events').where({ event_id: event.eventId }).first()
+      if (!existing) {
+        await trx('failed_events').insert({
+          event_id: event.eventId,
+          event_payload: event,
+          error_message: `Vault ${payload.vaultId} is not active (status: ${vault.status}); deadline_extended ignored`,
+          retry_count: 0,
+          failed_at: new Date(),
+          created_at: new Date(),
+        })
+      }
+      return
+    }
+
+    await trx('vaults')
+      .where({ id: payload.vaultId })
+      .where('end_date', '<', payload.newEndTimestamp)
+      .update({
+        end_date: payload.newEndTimestamp,
+        updated_at: new Date(),
+      })
   }
 
   private async moveToDeadLetterQueue(

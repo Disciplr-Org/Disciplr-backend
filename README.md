@@ -47,6 +47,23 @@ The repository also contains the larger TypeScript service under `src/` (auth, o
 
 ## Setup
 
+### Run the full backend with Docker Compose
+
+```bash
+docker compose up --build
+curl http://localhost:3000/api/health
+```
+
+Compose starts Postgres, applies Knex migrations, then starts the backend.
+It uses local-only development credentials by default; no `.env` file is
+required. To override the JWT and download secrets, copy `.env.example` to
+`.env` and set `JWT_SECRET`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and
+`DOWNLOAD_SECRET` to development values. Compose connects to Postgres using
+`db` as the hostname; the `localhost` URL in `.env.example` is for commands
+run directly on your host.
+
+### Run the API directly
+
 ```bash
 npm install
 cp .env.example .env            # if present; set DATABASE_URL=postgres://...
@@ -83,11 +100,14 @@ Full service (optional): `npm run dev` (needs the variables documented in `docs/
 | `STORE_MODE` | no | `postgres` or explicit `memory`; defaults to Postgres when a URL is set or in production |
 | `DATABASE_CA_CERT` | no | PEM CA certificate for remote Postgres; remote TLS verifies certificates by default |
 | `DATABASE_SSL_INSECURE` | no | Only `1` disables certificate verification and logs a warning; loopback hosts use no TLS |
+| `CORS_ORIGINS` | no | Comma-separated allowed origins for cross-origin writes (defaults to `https://disciplr-frontend.vercel.app` in non-production; fails closed when unset in production) |
 | `PORT` | no | Local port for `node api/index.mjs` (default 3001) |
 
 ## Deployment
 
 Deployed on Vercel (project `disciplr-api`, database: Neon via the Vercel integration). `vercel.json` rewrites `/api/*` to the serverless function and serves `public/index.html` as the docs landing page.
+
+Configure `CORS_ORIGINS` in the Vercel project settings to specify permitted frontend origins (e.g. `https://disciplr-frontend.vercel.app` and any active Vercel preview URLs). When unset in production, the API fails closed and rejects cross-origin state-changing requests (`POST /api/vaults`, `/validate`, `/fail`) with 403 Forbidden. Public read endpoints (`GET /api/health`, `/api/vaults`, `/api/stats`, `/api/transactions`, `/api/openapi.json`) permit cross-origin access.
 
 ```bash
 vercel --prod --yes
@@ -100,9 +120,10 @@ Run migrations before deploying this API version. The activity-log migration upg
 ## Limitations
 
 - The public demo API has no authentication; the `verifier` address in the request body authorises validation. Do not use it for real funds.
-- With `SOROBAN_ENABLED=1` (plus `SOROBAN_RPC_URL`, `SOROBAN_NETWORK_PASSPHRASE`, `VAULT_CONTRACT_ID`, `VAULT_TOKEN_ID`), `POST /vaults` returns unsigned `create_vault` XDR for the creator's wallet; the signed XDR goes to `POST /vaults/:id/onchain/submit`, then `POST /vaults/:id/onchain/stake` + submit funds the vault. Activity rows carry the real tx hash and ledger. The server never holds user keys. Verifier/claim/slash settlement remains simulated.
+- With `SOROBAN_ENABLED=1` (plus `SOROBAN_RPC_URL`, `SOROBAN_NETWORK_PASSPHRASE`, `VAULT_CONTRACT_ID`, `VAULT_TOKEN_ID`), `POST /vaults` returns unsigned `create_vault` XDR for the creator's wallet; the signed XDR goes to `POST /vaults/:id/onchain/submit`, then `POST /vaults/:id/onchain/stake` + submit funds the vault. Settlement operations (`claim_milestone`, `slash_on_miss`, `withdraw`) follow the same sign-and-submit pattern via `POST /vaults/:id/onchain/claim-milestone`, `POST /vaults/:id/onchain/slash`, and `POST /vaults/:id/onchain/withdraw`, verified against `expectedArgs` and idempotently recorded by tx hash with real hashes and ledgers.
+- Deadline extensions use a two-party signing flow: POST `{ "newEndDate": "<ISO date>" }` to `/vaults/:id/onchain/extend-deadline` to get simulated unsigned XDR. The verifier must sign its matching Soroban authorization entry with the Stellar SDK `authorizeEntry(entry, verifierKeypair, validUntilLedger, networkPassphrase)` helper, then the creator signs the transaction envelope. Submit the final XDR to `/vaults/:id/onchain/submit` with `{ "operation": "extend_deadline", "newEndDate": "<same ISO date>", "signedXdr": "..." }`. The API checks the creator envelope signature and verifier authorization against the exact invocation, relays the transaction, and updates `endDate` plus a `deadline_extended` activity only after confirmation. Invalid state/date combinations are rejected before simulation. The server never holds user keys.
 - Without it, settlement in the deployed API is simulated (activity rows with random hashes, status `simulated`). On-chain settlement is part of the Soroban contracts in `contracts/`, which are not wired to the serverless API.
-- The pgvector-dependent `milestone_embeddings` migration is skipped when the extension is unavailable.
+- The pgvector-dependent `milestone_embeddings` migration is skipped when the extension is unavailable (for example on plain `postgres:16`). The CI `test` job runs the embedding suites against `pgvector/pgvector:pg16`, while the `migrations` job keeps exercising the plain-Postgres fallback.
 
 ## Further documentation
 

@@ -14,6 +14,8 @@
  */
 
 import express, { Router, type Express } from 'express'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import request from 'supertest'
 import { bootstrapApp } from '../app-bootstrap.js'
 import { LEGACY_SUNSET_HTTP_DATE } from '../config/versions.js'
@@ -65,8 +67,11 @@ function bootstrapFixed(app: Express): void {
   // Other routes are added here — but /api/admin, /api/notifications, and
   // /api/webhooks are intentionally absent because app.ts already mounted them.
   const healthRouter = Router()
+  const enterpriseRouter = Router()
   const oauthRouter = Router()
   app.use('/api/health', healthRouter)
+  app.use('/api/enterprise', enterpriseRouter)
+  app.use('/api/v1/enterprise', enterpriseRouter)
   mountVersionedRoute(app, '/api/oauth', '/api/v1/oauth', oauthRouter)
 }
 
@@ -128,9 +133,33 @@ describe('Fixed bootstrapApp — no duplicate mounts (issue #1053)', () => {
     expect(countMounts(app, '/api/webhooks')).toBe(1)
   })
 
+  test('/api/enterprise is mounted exactly once', () => {
+    expect(countMounts(app, '/api/enterprise')).toBe(1)
+  })
+
+  test('/api/v1/enterprise is mounted exactly once', () => {
+    expect(countMounts(app, '/api/v1/enterprise')).toBe(1)
+  })
+
   test('/api/oauth and /api/v1/oauth are each mounted exactly once', () => {
     expect(countMounts(app, '/api/oauth')).toBe(1)
     expect(countMounts(app, '/api/v1/oauth')).toBe(1)
+  })
+})
+
+describe('Organizations route registration', () => {
+  const source = readFileSync(resolve(process.cwd(), 'src/app-bootstrap.ts'), 'utf8')
+
+  test('mounts organizationsRouter on the legacy and versioned organizations paths', () => {
+    expect(source).toContain(
+      "mountVersionedRoute(app, '/api/organizations', '/api/v1/organizations', organizationsRouter)",
+    )
+  })
+
+  test('mounts organizationsRouter before the :orgId routers', () => {
+    expect(source.indexOf('organizationsRouter)')).toBeGreaterThan(-1)
+    expect(source.indexOf('organizationsRouter)')).toBeLessThan(source.indexOf('orgVaultsRouter)'))
+    expect(source.indexOf('organizationsRouter)')).toBeLessThan(source.indexOf('orgMembersRouter)'))
   })
 })
 
