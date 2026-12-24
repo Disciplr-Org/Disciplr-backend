@@ -4400,6 +4400,569 @@ registry.registerPath({
   },
 })
 
+// ==================== ADMIN OPERATIONS ====================
+
+const adminOpsSecurity = [{ bearerAuth: [] }]
+const adminOpsErrorSchema = z.object({ error: z.string() })
+const adminOpsUnauthorized = jsonResponse('Missing, invalid, or expired bearer token', adminOpsErrorSchema)
+const adminOpsForbidden = jsonResponse('Admin role required', adminOpsErrorSchema)
+const adminOpsServerError = jsonResponse('Internal server error', adminOpsErrorSchema)
+
+const HorizonCheckpointSchema = registry.register(
+  'HorizonCheckpoint',
+  z.object({
+    contractAddress: z.string().openapi({ example: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4' }),
+    lastLedger: z.number().int().nonnegative().openapi({ example: 51234567 }),
+    lastPagingToken: z.string().nullable().openapi({ example: '220050643850465280-1' }),
+    updatedAt: z.string().datetime(),
+    createdAt: z.string().datetime(),
+  }),
+)
+
+const HorizonListenerStatusResponseSchema = registry.register(
+  'HorizonListenerStatusResponse',
+  z.object({
+    data: z.object({
+      cursor: z.object({
+        effectiveLedger: z.number().int().nonnegative().nullable(),
+        checkpoints: z.array(HorizonCheckpointSchema),
+      }),
+      lastProcessedLedger: z.number().int().nonnegative().nullable(),
+      latestProcessedLedger: z.number().int().nonnegative().nullable(),
+      lag: z.number().nullable(),
+      heartbeatAgeMs: z.number().int().nonnegative().nullable(),
+      lastProcessedAt: z.string().datetime().nullable(),
+      listenerStateUpdatedAt: z.string().datetime().nullable(),
+      lastError: z
+        .object({
+          eventId: z.string(),
+          message: z.string(),
+          retryCount: z.number().int().nonnegative(),
+          failedAt: z.string().datetime().nullable(),
+        })
+        .nullable(),
+    }),
+  }),
+)
+
+const HorizonResetCursorRequestSchema = registry.register(
+  'HorizonResetCursorRequest',
+  z.object({
+    contractAddress: z
+      .string()
+      .optional()
+      .openapi({ description: 'Target Horizon contract address. Required when multiple or no contracts are configured.' }),
+    ledger: z.number().int().nonnegative().openapi({ description: 'Non-negative safe integer ledger sequence to reset the cursor to', example: 51234500 }),
+    pagingToken: z
+      .string()
+      .max(256)
+      .nullable()
+      .optional()
+      .openapi({ description: 'Optional non-empty paging token up to 256 characters, or null to clear' }),
+    force: z
+      .boolean()
+      .optional()
+      .default(false)
+      .openapi({ description: 'Must be true to move the cursor behind already-processed events' }),
+    reason: z
+      .string()
+      .optional()
+      .openapi({ description: 'Operator reason recorded in the audit log (sanitized for PII/secrets)' }),
+  }),
+)
+
+const HorizonResetCursorResponseSchema = registry.register(
+  'HorizonResetCursorResponse',
+  z.object({
+    message: z.string().openapi({ example: 'Horizon listener cursor reset' }),
+    checkpoint: HorizonCheckpointSchema.nullable(),
+    previousCheckpoint: HorizonCheckpointSchema.nullable(),
+    latestProcessedLedger: z.number().int().nonnegative().nullable(),
+    forced: z.boolean(),
+    auditLogId: z.string(),
+  }),
+)
+
+const DriftedVaultSchema = registry.register(
+  'DriftedVault',
+  z.object({
+    vaultId: z.string(),
+    driftedFields: z.array(z.string()),
+    persisted: z.object({
+      status: z.string(),
+      amount: z.string(),
+      verifier: z.string(),
+    }),
+    onChain: z.object({
+      status: z.string(),
+      amount: z.string(),
+      verifier: z.string(),
+    }),
+  }),
+)
+
+const TransactionEtlDriftReportSchema = registry.register(
+  'TransactionEtlDriftReport',
+  z.object({
+    totalVaults: z.number().int().nonnegative(),
+    checked: z.number().int().nonnegative(),
+    driftDetected: z.number().int().nonnegative(),
+    missingOnChain: z.number().int().nonnegative(),
+    errors: z.number().int().nonnegative(),
+    driftedVaults: z.array(DriftedVaultSchema),
+  }),
+)
+
+const VaultAutoRepairResponseSchema = registry.register(
+  'VaultAutoRepairResponse',
+  z.object({
+    success: z.boolean(),
+    message: z.string().openapi({ example: 'Vault auto-repaired successfully' }),
+    repairedFields: z.array(z.string()).optional(),
+  }),
+)
+
+const SlowQueryEntrySchema = registry.register(
+  'SlowQueryEntry',
+  z.object({
+    fingerprint: z.string().openapi({ description: 'Normalized SQL fingerprint with literals replaced by placeholders' }),
+    durationMs: z.number().nonnegative(),
+    capturedAt: z.string().datetime(),
+  }),
+)
+
+const SlowQueriesResponseSchema = registry.register(
+  'SlowQueriesResponse',
+  z.object({
+    data: z.object({
+      count: z.number().int().nonnegative(),
+      thresholdMs: z.number().int().nonnegative(),
+      bufferSize: z.number().int().positive(),
+      entries: z.array(SlowQueryEntrySchema),
+    }),
+  }),
+)
+
+const AbuseCategoryCountsResponseSchema = registry.register(
+  'AbuseCategoryCountsResponse',
+  z.object({
+    data: z.object({
+      'brute-force': z.number().int().nonnegative(),
+      enumeration: z.number().int().nonnegative(),
+      'payload-anomaly': z.number().int().nonnegative(),
+      'rate-limit-trip': z.number().int().nonnegative(),
+    }),
+  }),
+)
+
+const EmbeddingVersionCountSchema = registry.register(
+  'EmbeddingVersionCount',
+  z.object({
+    modelVersion: z.string().openapi({ example: 'deterministic-v1' }),
+    count: z.number().int().nonnegative(),
+    isCurrent: z.boolean(),
+  }),
+)
+
+const EmbeddingDriftReportSchema = registry.register(
+  'EmbeddingDriftReport',
+  z.object({
+    currentModelVersion: z.string().openapi({ example: 'deterministic-v1' }),
+    totalEmbeddings: z.number().int().nonnegative(),
+    staleCount: z.number().int().nonnegative(),
+    currentCount: z.number().int().nonnegative(),
+    versions: z.array(EmbeddingVersionCountSchema),
+  }),
+)
+
+const EmbeddingReembedRequestSchema = registry.register(
+  'EmbeddingReembedRequest',
+  z.object({
+    reset_cursor: z
+      .boolean()
+      .optional()
+      .default(false)
+      .openapi({ description: 'When true, resets the backfill cursor before starting the re-embed run' }),
+    max_batches: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .openapi({ description: 'Maximum number of batches to process in this invocation' }),
+  }),
+)
+
+const EmbeddingReembedResponseSchema = registry.register(
+  'EmbeddingReembedResponse',
+  z.object({
+    batches: z.number().int().nonnegative(),
+    processed: z.number().int().nonnegative(),
+    reindexed: z.number().int().nonnegative(),
+    skippedUpToDate: z.number().int().nonnegative(),
+    cursor: z.string().nullable(),
+    done: z.boolean(),
+    paused: z.boolean().optional(),
+  }),
+)
+
+const BackfillProgressSnapshotSchema = registry.register(
+  'BackfillProgressSnapshot',
+  z.object({
+    jobName: z.string().openapi({ example: 'milestone-evidence-embedding-reindex' }),
+    cursor: z.string().nullable(),
+    processed: z.number().int().nonnegative(),
+    paused: z.boolean(),
+    etaMs: z.number().int().nonnegative().nullable(),
+    updatedAt: z.string().datetime(),
+  }),
+)
+
+const BackfillListResponseSchema = registry.register(
+  'BackfillListResponse',
+  z.object({
+    data: z.array(BackfillProgressSnapshotSchema),
+  }),
+)
+
+const BackfillStateChangeResponseSchema = registry.register(
+  'BackfillStateChangeResponse',
+  z.object({
+    paused: z.boolean(),
+    jobName: z.string(),
+  }),
+)
+
+// GET /api/admin/horizon/listener
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/horizon/listener',
+  operationId: 'adminGetHorizonListenerStatus',
+  summary: 'Get Horizon listener status (admin only)',
+  description:
+    'Admin-only. Returns Horizon listener checkpoints, effective cursor ledger, latest processed ledger, lag, heartbeat age, and most recent failed event.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  responses: {
+    200: jsonResponse('Horizon listener status', HorizonListenerStatusResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// POST /api/admin/horizon/listener/reset-cursor
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/horizon/listener/reset-cursor',
+  operationId: 'adminResetHorizonListenerCursor',
+  summary: 'Reset Horizon listener cursor (admin only, confirmation token required)',
+  description:
+    'Admin-only destructive operation protected by a confirmation token (`horizon.cursor.reset` via `X-Confirmation-Token`). ' +
+    'Resets the resumable checkpoint cursor for a Horizon contract and writes an audit log entry (`horizon.listener.cursor_reset`).',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'X-Confirmation-Token',
+      in: 'header',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Short-lived confirmation token prepared for action `horizon.cursor.reset`.',
+    },
+  ],
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: HorizonResetCursorRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Horizon listener cursor reset', HorizonResetCursorResponseSchema),
+    400: jsonResponse('Invalid ledger, pagingToken, force flag, or missing contractAddress', adminOpsErrorSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    409: jsonResponse(
+      'Refusing to move cursor behind already-processed events without force=true',
+      z.object({
+        error: z.string(),
+        latestProcessedLedger: z.number().int().nonnegative(),
+        requestedLedger: z.number().int().nonnegative(),
+      }),
+    ),
+    500: adminOpsServerError,
+  },
+})
+
+// GET /api/admin/transaction-etl/drift-report
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/transaction-etl/drift-report',
+  operationId: 'adminGetTransactionEtlDriftReport',
+  summary: 'Generate transaction ETL vault drift report (admin only)',
+  description:
+    'Admin-only. Reconciles persisted vaults against on-chain Soroban state in batches and reports any drifted or missing vaults.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'batchSize',
+      in: 'query',
+      required: false,
+      schema: { type: 'integer', minimum: 1, default: 50 },
+      description: 'Number of vaults to reconcile per batch (defaults to 50).',
+    },
+  ],
+  responses: {
+    200: jsonResponse('Vault state drift report', TransactionEtlDriftReportSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// POST /api/admin/vaults/:id/auto-repair
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/vaults/{id}/auto-repair',
+  operationId: 'adminAutoRepairVault',
+  summary: 'Auto-repair a drifted vault from on-chain state (admin only, step-up required)',
+  description:
+    'Admin-only destructive operation protected by step-up authentication (`X-Step-Up-Session-Id`). ' +
+    'Reconciles a single vault against on-chain Soroban state, updates drifted persisted fields, and writes an audit log entry (`admin.vault.auto_repair`) when fields are repaired. ' +
+    'Accepts no request body.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'id',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Vault ID to auto-repair.',
+    },
+    {
+      name: 'X-Step-Up-Session-Id',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' },
+      description: 'Step-up session ID from POST /api/auth/webauthn/assert (may also be supplied as `stepUpSessionId` in the JSON body).',
+    },
+  ],
+  request: {
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: z
+            .object({
+              stepUpSessionId: z
+                .string()
+                .optional()
+                .openapi({ description: 'Optional step-up session ID if not provided in X-Step-Up-Session-Id header' }),
+            })
+            .openapi('VaultAutoRepairRequest'),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Vault auto-repaired or no drift detected', VaultAutoRepairResponseSchema),
+    400: jsonResponse('Soroban not configured, vault not found, or vault missing on-chain', adminOpsErrorSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    409: jsonResponse('Cannot auto-repair a vault in manual admin dispute/hold state', adminOpsErrorSchema),
+    500: adminOpsServerError,
+  },
+})
+
+// GET /api/admin/db/slow-queries
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/db/slow-queries',
+  operationId: 'adminGetDbSlowQueries',
+  summary: 'Get buffered slow SQL query samples (admin only)',
+  description:
+    'Admin-only. Returns the ring-buffered slow-query samples ordered oldest to newest. Contains normalized SQL fingerprints only, with no raw parameters.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  responses: {
+    200: jsonResponse('Buffered slow-query samples', SlowQueriesResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+  },
+})
+
+// GET /api/admin/abuse/category-counts
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/abuse/category-counts',
+  operationId: 'adminGetAbuseCategoryCounts',
+  summary: 'Get per-category abuse event counts (admin only)',
+  description:
+    'Admin-only. Returns in-memory abuse event counts keyed by category (`brute-force`, `enumeration`, `payload-anomaly`, `rate-limit-trip`).',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  responses: {
+    200: jsonResponse('Per-category abuse counts', AbuseCategoryCountsResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+  },
+})
+
+// GET /api/admin/embeddings/drift
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/embeddings/drift',
+  operationId: 'adminGetEmbeddingDrift',
+  summary: 'Get embedding model version drift report (admin only)',
+  description:
+    'Admin-only. Returns a breakdown of stored milestone embeddings grouped by `model_version` versus the active model version, and writes an audit log entry (`admin.embeddings.drift.read`).',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  responses: {
+    200: jsonResponse('Embedding drift report', EmbeddingDriftReportSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// POST /api/admin/embeddings/reembed
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/embeddings/reembed',
+  operationId: 'adminTriggerEmbeddingReembed',
+  summary: 'Trigger incremental milestone embedding re-embed (admin only, confirmation token required)',
+  description:
+    'Admin-only destructive operation protected by a confirmation token (`embeddings.force_resync` via `X-Confirmation-Token`). ' +
+    'Runs resumable re-embed batches for stale milestone embeddings and writes an audit log entry (`admin.embeddings.reembed.triggered`).',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'X-Confirmation-Token',
+      in: 'header',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Short-lived confirmation token prepared for action `embeddings.force_resync`.',
+    },
+  ],
+  request: {
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: EmbeddingReembedRequestSchema,
+        },
+      },
+    },
+  },
+  responses: {
+    202: jsonResponse('Re-embed batches executed', EmbeddingReembedResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// GET /api/admin/backfills
+registry.registerPath({
+  method: 'get',
+  path: '/api/admin/backfills',
+  operationId: 'adminListBackfills',
+  summary: 'List backfill jobs and progress (admin only)',
+  description:
+    'Admin-only. Lists all known backfill jobs with their persisted cursor, processed count, paused state, and estimated time remaining.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  responses: {
+    200: jsonResponse('Backfill job progress list', BackfillListResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// POST /api/admin/backfills/:name/pause
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/backfills/{name}/pause',
+  operationId: 'adminPauseBackfill',
+  summary: 'Pause a backfill job (admin only)',
+  description:
+    'Admin-only destructive/operational action. Pauses a running backfill job while preserving its cursor and writes an audit log entry (`backfill.pause`). ' +
+    'Takes no request body.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'name',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Backfill job name (e.g. `milestone-evidence-embedding-reindex`).',
+    },
+  ],
+  request: {
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: z.object({}).openapi('BackfillPauseRequest'),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Backfill job paused', BackfillStateChangeResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
+// POST /api/admin/backfills/:name/resume
+registry.registerPath({
+  method: 'post',
+  path: '/api/admin/backfills/{name}/resume',
+  operationId: 'adminResumeBackfill',
+  summary: 'Resume a paused backfill job (admin only)',
+  description:
+    'Admin-only destructive/operational action. Resumes a paused backfill job from its saved cursor and writes an audit log entry (`backfill.resume`). ' +
+    'Takes no request body.',
+  tags: ['Admin Operations'],
+  security: adminOpsSecurity,
+  parameters: [
+    {
+      name: 'name',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Backfill job name (e.g. `milestone-evidence-embedding-reindex`).',
+    },
+  ],
+  request: {
+    body: {
+      required: false,
+      content: {
+        'application/json': {
+          schema: z.object({}).openapi('BackfillResumeRequest'),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonResponse('Backfill job resumed', BackfillStateChangeResponseSchema),
+    401: adminOpsUnauthorized,
+    403: adminOpsForbidden,
+    500: adminOpsServerError,
+  },
+})
+
 export function generateOpenApiSpec() {
   const generator = new OpenApiGeneratorV31(registry.definitions)
 

@@ -114,8 +114,16 @@ export const oracleCallPayloadSchema = z.object({
 
 export const analyticsRecomputePayloadSchema = z.object({
   scope: z.enum(['global', 'vault', 'user']),
-  entityId: z.string().optional(),
+  entityId: z.string().trim().optional(),
   reason: z.string().optional(),
+}).superRefine((payload, ctx) => {
+  if (payload.scope === 'vault' && !payload.entityId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['entityId'],
+      message: 'entityId is required for vault scope',
+    })
+  }
 })
 
 export const analyticsReportGeneratePayloadSchema = z.object({
