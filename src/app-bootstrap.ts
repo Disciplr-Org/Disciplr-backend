@@ -24,6 +24,7 @@ import { adminVerifiersRouter } from './routes/adminVerifiers.js'
 import { adminVaultReplayRouter, adminWebhooksRouter } from './routes/adminWebhooks.js'
 import { verificationsRouter } from './routes/verifications.js'
 import { apiKeyUsageRouter, apiKeysRouter } from './routes/apiKeys.js'
+import { oauthRouter } from './routes/oauth.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { notificationPreferencesRouter } from './routes/notificationPreferences.js'
 import { webhookRouter } from './routes/webhooks.js' // Fixed to singular to avoid TS2724
@@ -88,6 +89,7 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
   mountVersionedRoute(app, '/api/admin/vaults', '/api/v1/admin/vaults', adminVaultReplayRouter)
   mountVersionedRoute(app, '/api/verifications', '/api/v1/verifications', verificationsRouter)
   mountVersionedRoute(app, '/api/api-keys', '/api/v1/api-keys', apiKeysRouter)
+  mountVersionedRoute(app, '/api/oauth', '/api/v1/oauth', oauthRouter)
   mountVersionedRoute(app, '/api/notifications', '/api/v1/notifications', notificationsRouter)
   mountVersionedRoute(app, '/api/users/me/notification-preferences', '/api/v1/users/me/notification-preferences', notificationPreferencesRouter)
   mountVersionedRoute(app, '/api/webhooks', '/api/v1/webhooks', webhookRouter)
