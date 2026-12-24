@@ -1766,6 +1766,473 @@ components:
         - p95_latency_ms
         - last_failure_reason
         - breaker_state
+    HorizonCheckpoint:
+      type: object
+      properties:
+        contractAddress:
+          type: string
+          example: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
+        lastLedger:
+          type: integer
+          minimum: 0
+          example: 51234567
+        lastPagingToken:
+          type:
+            - string
+            - "null"
+          example: 220050643850465280-1
+        updatedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - contractAddress
+        - lastLedger
+        - lastPagingToken
+        - updatedAt
+        - createdAt
+    HorizonListenerStatusResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            cursor:
+              type: object
+              properties:
+                effectiveLedger:
+                  type:
+                    - integer
+                    - "null"
+                  minimum: 0
+                checkpoints:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/HorizonCheckpoint"
+              required:
+                - effectiveLedger
+                - checkpoints
+            lastProcessedLedger:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            latestProcessedLedger:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            lag:
+              type:
+                - number
+                - "null"
+            heartbeatAgeMs:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            lastProcessedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            listenerStateUpdatedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            lastError:
+              type:
+                - object
+                - "null"
+              properties:
+                eventId:
+                  type: string
+                message:
+                  type: string
+                retryCount:
+                  type: integer
+                  minimum: 0
+                failedAt:
+                  type:
+                    - string
+                    - "null"
+                  format: date-time
+              required:
+                - eventId
+                - message
+                - retryCount
+                - failedAt
+          required:
+            - cursor
+            - lastProcessedLedger
+            - latestProcessedLedger
+            - lag
+            - heartbeatAgeMs
+            - lastProcessedAt
+            - listenerStateUpdatedAt
+            - lastError
+      required:
+        - data
+    HorizonResetCursorRequest:
+      type: object
+      properties:
+        contractAddress:
+          type: string
+          description: Target Horizon contract address. Required when multiple or no
+            contracts are configured.
+        ledger:
+          type: integer
+          minimum: 0
+          description: Non-negative safe integer ledger sequence to reset the cursor to
+          example: 51234500
+        pagingToken:
+          type:
+            - string
+            - "null"
+          maxLength: 256
+          description: Optional non-empty paging token up to 256 characters, or null to
+            clear
+        force:
+          type: boolean
+          default: false
+          description: Must be true to move the cursor behind already-processed events
+        reason:
+          type: string
+          description: Operator reason recorded in the audit log (sanitized for PII/secrets)
+      required:
+        - ledger
+    HorizonResetCursorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Horizon listener cursor reset
+        checkpoint:
+          allOf:
+            - $ref: "#/components/schemas/HorizonCheckpoint"
+            - type:
+                - object
+                - "null"
+        previousCheckpoint:
+          allOf:
+            - $ref: "#/components/schemas/HorizonCheckpoint"
+            - type:
+                - object
+                - "null"
+        latestProcessedLedger:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        forced:
+          type: boolean
+        auditLogId:
+          type: string
+      required:
+        - message
+        - checkpoint
+        - previousCheckpoint
+        - latestProcessedLedger
+        - forced
+        - auditLogId
+    DriftedVault:
+      type: object
+      properties:
+        vaultId:
+          type: string
+        driftedFields:
+          type: array
+          items:
+            type: string
+        persisted:
+          type: object
+          properties:
+            status:
+              type: string
+            amount:
+              type: string
+            verifier:
+              type: string
+          required:
+            - status
+            - amount
+            - verifier
+        onChain:
+          type: object
+          properties:
+            status:
+              type: string
+            amount:
+              type: string
+            verifier:
+              type: string
+          required:
+            - status
+            - amount
+            - verifier
+      required:
+        - vaultId
+        - driftedFields
+        - persisted
+        - onChain
+    TransactionEtlDriftReport:
+      type: object
+      properties:
+        totalVaults:
+          type: integer
+          minimum: 0
+        checked:
+          type: integer
+          minimum: 0
+        driftDetected:
+          type: integer
+          minimum: 0
+        missingOnChain:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+        driftedVaults:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriftedVault"
+      required:
+        - totalVaults
+        - checked
+        - driftDetected
+        - missingOnChain
+        - errors
+        - driftedVaults
+    VaultAutoRepairResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+          example: Vault auto-repaired successfully
+        repairedFields:
+          type: array
+          items:
+            type: string
+      required:
+        - success
+        - message
+    SlowQueryEntry:
+      type: object
+      properties:
+        fingerprint:
+          type: string
+          description: Normalized SQL fingerprint with literals replaced by placeholders
+        durationMs:
+          type: number
+          minimum: 0
+        capturedAt:
+          type: string
+          format: date-time
+      required:
+        - fingerprint
+        - durationMs
+        - capturedAt
+    SlowQueriesResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            count:
+              type: integer
+              minimum: 0
+            thresholdMs:
+              type: integer
+              minimum: 0
+            bufferSize:
+              type: integer
+              exclusiveMinimum: 0
+            entries:
+              type: array
+              items:
+                $ref: "#/components/schemas/SlowQueryEntry"
+          required:
+            - count
+            - thresholdMs
+            - bufferSize
+            - entries
+      required:
+        - data
+    AbuseCategoryCountsResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            brute-force:
+              type: integer
+              minimum: 0
+            enumeration:
+              type: integer
+              minimum: 0
+            payload-anomaly:
+              type: integer
+              minimum: 0
+            rate-limit-trip:
+              type: integer
+              minimum: 0
+          required:
+            - brute-force
+            - enumeration
+            - payload-anomaly
+            - rate-limit-trip
+      required:
+        - data
+    EmbeddingVersionCount:
+      type: object
+      properties:
+        modelVersion:
+          type: string
+          example: deterministic-v1
+        count:
+          type: integer
+          minimum: 0
+        isCurrent:
+          type: boolean
+      required:
+        - modelVersion
+        - count
+        - isCurrent
+    EmbeddingDriftReport:
+      type: object
+      properties:
+        currentModelVersion:
+          type: string
+          example: deterministic-v1
+        totalEmbeddings:
+          type: integer
+          minimum: 0
+        staleCount:
+          type: integer
+          minimum: 0
+        currentCount:
+          type: integer
+          minimum: 0
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/EmbeddingVersionCount"
+      required:
+        - currentModelVersion
+        - totalEmbeddings
+        - staleCount
+        - currentCount
+        - versions
+    EmbeddingReembedRequest:
+      type: object
+      properties:
+        reset_cursor:
+          type: boolean
+          default: false
+          description: When true, resets the backfill cursor before starting the re-embed
+            run
+        max_batches:
+          type: integer
+          exclusiveMinimum: 0
+          description: Maximum number of batches to process in this invocation
+    EmbeddingReembedResponse:
+      type: object
+      properties:
+        batches:
+          type: integer
+          minimum: 0
+        processed:
+          type: integer
+          minimum: 0
+        reindexed:
+          type: integer
+          minimum: 0
+        skippedUpToDate:
+          type: integer
+          minimum: 0
+        cursor:
+          type:
+            - string
+            - "null"
+        done:
+          type: boolean
+        paused:
+          type: boolean
+      required:
+        - batches
+        - processed
+        - reindexed
+        - skippedUpToDate
+        - cursor
+        - done
+    BackfillProgressSnapshot:
+      type: object
+      properties:
+        jobName:
+          type: string
+          example: milestone-evidence-embedding-reindex
+        cursor:
+          type:
+            - string
+            - "null"
+        processed:
+          type: integer
+          minimum: 0
+        paused:
+          type: boolean
+        etaMs:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - jobName
+        - cursor
+        - processed
+        - paused
+        - etaMs
+        - updatedAt
+    BackfillListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackfillProgressSnapshot"
+      required:
+        - data
+    BackfillStateChangeResponse:
+      type: object
+      properties:
+        paused:
+          type: boolean
+        jobName:
+          type: string
+      required:
+        - paused
+        - jobName
+    VaultAutoRepairRequest:
+      type: object
+      properties:
+        stepUpSessionId:
+          type: string
+          description: Optional step-up session ID if not provided in X-Step-Up-Session-Id
+            header
+    BackfillPauseRequest:
+      type: object
+      properties: {}
+    BackfillResumeRequest:
+      type: object
+      properties: {}
   parameters: {}
 paths:
   /api/health:
@@ -10547,4 +11014,682 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/horizon/listener:
+    get:
+      operationId: adminGetHorizonListenerStatus
+      summary: Get Horizon listener status (admin only)
+      description: Admin-only. Returns Horizon listener checkpoints, effective cursor
+        ledger, latest processed ledger, lag, heartbeat age, and most recent
+        failed event.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Horizon listener status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HorizonListenerStatusResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/horizon/listener/reset-cursor:
+    post:
+      operationId: adminResetHorizonListenerCursor
+      summary: Reset Horizon listener cursor (admin only, confirmation token required)
+      description: Admin-only destructive operation protected by a confirmation token
+        (`horizon.cursor.reset` via `X-Confirmation-Token`). Resets the
+        resumable checkpoint cursor for a Horizon contract and writes an audit
+        log entry (`horizon.listener.cursor_reset`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Confirmation-Token
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Short-lived confirmation token prepared for action
+            `horizon.cursor.reset`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HorizonResetCursorRequest"
+      responses:
+        "200":
+          description: Horizon listener cursor reset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HorizonResetCursorResponse"
+        "400":
+          description: Invalid ledger, pagingToken, force flag, or missing contractAddress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Refusing to move cursor behind already-processed events without
+            force=true
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  latestProcessedLedger:
+                    type: integer
+                    minimum: 0
+                  requestedLedger:
+                    type: integer
+                    minimum: 0
+                required:
+                  - error
+                  - latestProcessedLedger
+                  - requestedLedger
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/transaction-etl/drift-report:
+    get:
+      operationId: adminGetTransactionEtlDriftReport
+      summary: Generate transaction ETL vault drift report (admin only)
+      description: Admin-only. Reconciles persisted vaults against on-chain Soroban
+        state in batches and reports any drifted or missing vaults.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: batchSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+          description: Number of vaults to reconcile per batch (defaults to 50).
+      responses:
+        "200":
+          description: Vault state drift report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionEtlDriftReport"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/vaults/{id}/auto-repair:
+    post:
+      operationId: adminAutoRepairVault
+      summary: Auto-repair a drifted vault from on-chain state (admin only, step-up
+        required)
+      description: Admin-only destructive operation protected by step-up
+        authentication (`X-Step-Up-Session-Id`). Reconciles a single vault
+        against on-chain Soroban state, updates drifted persisted fields, and
+        writes an audit log entry (`admin.vault.auto_repair`) when fields are
+        repaired. Accepts no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Vault ID to auto-repair.
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Step-up session ID from POST /api/auth/webauthn/assert (may also be
+            supplied as `stepUpSessionId` in the JSON body).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultAutoRepairRequest"
+      responses:
+        "200":
+          description: Vault auto-repaired or no drift detected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultAutoRepairResponse"
+        "400":
+          description: Soroban not configured, vault not found, or vault missing on-chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Cannot auto-repair a vault in manual admin dispute/hold state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/db/slow-queries:
+    get:
+      operationId: adminGetDbSlowQueries
+      summary: Get buffered slow SQL query samples (admin only)
+      description: Admin-only. Returns the ring-buffered slow-query samples ordered
+        oldest to newest. Contains normalized SQL fingerprints only, with no raw
+        parameters.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Buffered slow-query samples
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlowQueriesResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/abuse/category-counts:
+    get:
+      operationId: adminGetAbuseCategoryCounts
+      summary: Get per-category abuse event counts (admin only)
+      description: Admin-only. Returns in-memory abuse event counts keyed by category
+        (`brute-force`, `enumeration`, `payload-anomaly`, `rate-limit-trip`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Per-category abuse counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbuseCategoryCountsResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/embeddings/drift:
+    get:
+      operationId: adminGetEmbeddingDrift
+      summary: Get embedding model version drift report (admin only)
+      description: Admin-only. Returns a breakdown of stored milestone embeddings
+        grouped by `model_version` versus the active model version, and writes
+        an audit log entry (`admin.embeddings.drift.read`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Embedding drift report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingDriftReport"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/embeddings/reembed:
+    post:
+      operationId: adminTriggerEmbeddingReembed
+      summary: Trigger incremental milestone embedding re-embed (admin only,
+        confirmation token required)
+      description: Admin-only destructive operation protected by a confirmation token
+        (`embeddings.force_resync` via `X-Confirmation-Token`). Runs resumable
+        re-embed batches for stale milestone embeddings and writes an audit log
+        entry (`admin.embeddings.reembed.triggered`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Confirmation-Token
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Short-lived confirmation token prepared for action
+            `embeddings.force_resync`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmbeddingReembedRequest"
+      responses:
+        "202":
+          description: Re-embed batches executed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingReembedResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills:
+    get:
+      operationId: adminListBackfills
+      summary: List backfill jobs and progress (admin only)
+      description: Admin-only. Lists all known backfill jobs with their persisted
+        cursor, processed count, paused state, and estimated time remaining.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Backfill job progress list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillListResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills/{name}/pause:
+    post:
+      operationId: adminPauseBackfill
+      summary: Pause a backfill job (admin only)
+      description: Admin-only destructive/operational action. Pauses a running
+        backfill job while preserving its cursor and writes an audit log entry
+        (`backfill.pause`). Takes no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Backfill job name (e.g. `milestone-evidence-embedding-reindex`).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackfillPauseRequest"
+      responses:
+        "200":
+          description: Backfill job paused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillStateChangeResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills/{name}/resume:
+    post:
+      operationId: adminResumeBackfill
+      summary: Resume a paused backfill job (admin only)
+      description: Admin-only destructive/operational action. Resumes a paused
+        backfill job from its saved cursor and writes an audit log entry
+        (`backfill.resume`). Takes no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Backfill job name (e.g. `milestone-evidence-embedding-reindex`).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackfillResumeRequest"
+      responses:
+        "200":
+          description: Backfill job resumed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillStateChangeResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
 webhooks: {}
