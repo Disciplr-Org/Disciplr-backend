@@ -24,6 +24,9 @@ const VAULT_1 = {
 
 const mockListVaultsByOrg = jest.fn<any>()
 const mockGetVaultById = jest.fn<any>()
+const mockListOrgScopedTargetIds = jest.fn<any>(
+  (_orgId: string, targetIds: string[]) => Promise.resolve(targetIds),
+)
 
 jest.unstable_mockModule('../services/vaultStore.js', () => ({
   listVaultsByOrg: mockListVaultsByOrg,
@@ -54,6 +57,7 @@ jest.unstable_mockModule('../services/analytics.service.js', () => ({
 }))
 
 jest.unstable_mockModule('../services/verifiers.js', () => ({
+  listOrgScopedTargetIds: mockListOrgScopedTargetIds,
   listVerifications: jest.fn<any>().mockResolvedValue([
     {
       id: 'val-1',
@@ -233,9 +237,9 @@ describe('GraphQL Read API', () => {
 
     expect(response.status).toBe(200)
     expect(response.body.errors).toBeUndefined()
-    // Verify the resolver forwarded the args to the service.
-    // The context builder also calls listVaultsByOrg, so check that at least
-    // one call used limit=5 and cursor='test-cursor'.
+    // The context builder does not fetch vault pages; only the resolver calls
+    // listVaultsByOrg for this query.
+    expect(mockListVaultsByOrg).toHaveBeenCalledTimes(1)
     expect(mockListVaultsByOrg).toHaveBeenCalledWith('org-1', 5, 'test-cursor')
   })
 
