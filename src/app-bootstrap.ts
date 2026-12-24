@@ -42,6 +42,7 @@ import { mountVersionedRoute } from './middleware/versioning.js'
 type BootstrapOptions = {
   notificationService?: NotificationService;
   notificationProviderName?: string;
+  jobSystem?: BackgroundJobSystem;
 };
 
 export function bootstrapApp(options: BootstrapOptions = {}) {
@@ -52,7 +53,10 @@ export function bootstrapApp(options: BootstrapOptions = {}) {
         process.env.NOTIFICATION_PROVIDER ??
         "console",
     );
-  const jobSystem = new BackgroundJobSystem(notificationService, undefined, privacyAbuseMonitor);
+  const jobSystem =
+    options.jobSystem ??
+    new BackgroundJobSystem(notificationService, undefined, privacyAbuseMonitor);
+  app.locals.jobSystem = jobSystem;
   configureExportJobRepository(createKnexExportJobRepository(db))
   configureDlqRepository(createKnexDlqRepository(db))
   configureOrgQuotaRepository(createKnexOrgQuotaRepository(db))
