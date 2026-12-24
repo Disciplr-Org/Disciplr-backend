@@ -4,7 +4,7 @@
 
 The security integration tests (`tests/security.integration.test.ts`) provide comprehensive end-to-end testing of the vault API security features. These tests ensure that authentication, authorization, input validation, and audit logging work correctly across the entire request lifecycle.
 
-For the API-wide Helmet header contract and rationale, see `docs/helmet.md` (security header assertions live in `tests/security.integration.test.ts`; no standalone Helmet test file currently exists).
+For the API-wide Helmet header contract and rationale, see `docs/helmet.md`; its response-header assertions are covered by `src/tests/helmet.test.ts`.
 
 ## Test Coverage
 
