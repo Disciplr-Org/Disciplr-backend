@@ -57,6 +57,12 @@ registry.registerComponent('securitySchemes', 'bearerAuth', {
   bearerFormat: 'JWT',
 })
 
+registry.registerComponent('securitySchemes', 'metricsAuth', {
+  type: 'http',
+  scheme: 'bearer',
+  description: 'Prometheus scrape bearer token (METRICS_TOKEN) or IP allowlist (METRICS_ALLOWLIST)',
+})
+
 // --- Shared Schemas ---
 export const PaginationCursor = registry.register('PaginationCursor', z.object({
   limit: z.number(),
@@ -111,6 +117,25 @@ const MilestoneSchema = registry.register(
 // --- Paths ---
 
 // Health
+const DeepHealthResponse = registry.register('DeepHealthResponse', z.object({
+  status: z.enum(['ok', 'degraded', 'error']).openapi({ example: 'ok' }),
+  timestamp: z.string().datetime(),
+  uptime: z.number(),
+  details: z.record(z.unknown()),
+}))
+
+const SecurityHealthResponse = registry.register('SecurityHealthResponse', z.object({
+  timestamp: z.string().datetime(),
+  privacy: z.object({
+    categoryCounts: z.record(z.number()),
+  }).optional(),
+  deferredReminders: z.object({
+    pendingCount: z.number().nullable(),
+    dueCount: z.number().nullable(),
+    error: z.string().optional(),
+  }).optional(),
+}).passthrough())
+
 registry.registerPath({
   method: 'get',
   path: '/api/health',
@@ -131,6 +156,52 @@ registry.registerPath({
         },
       },
     },
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/health/deep',
+  summary: 'Deep API health check',
+  description: 'Checks database, migrations, job system, Horizon listener, schedulers, and Soroban RPC pool.',
+  tags: ['Health'],
+  responses: {
+    200: jsonResponse('All components healthy (status: ok)', DeepHealthResponse),
+    207: jsonResponse('One or more components degraded (status: degraded)', DeepHealthResponse),
+    503: jsonResponse('One or more critical components down (status: error)', DeepHealthResponse),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/health/security',
+  summary: 'Get security and abuse-detection telemetry (admin only)',
+  tags: ['Health'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse('Security telemetry snapshot', SecurityHealthResponse),
+    401: jsonResponse('Unauthorized', ErrorEnvelope),
+    403: jsonResponse('Forbidden (admin role required)', ErrorEnvelope),
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/metrics',
+  summary: 'Prometheus metrics scrape endpoint',
+  description: 'Returns Prometheus text exposition format. Authenticated via metricsAuth (METRICS_TOKEN bearer token or METRICS_ALLOWLIST IP).',
+  tags: ['Health'],
+  security: [{ metricsAuth: [] }],
+  responses: {
+    200: {
+      description: 'Prometheus metrics in text/plain exposition format',
+      content: {
+        'text/plain': {
+          schema: z.string(),
+        },
+      },
+    },
+    401: jsonResponse('Unauthorized: invalid/missing metrics token or IP not allowlisted', ErrorEnvelope),
   },
 })
 
@@ -1068,6 +1139,11 @@ registry.registerPath({
 })
 
 // Analytics
+const AnalyticsOverviewResponse = registry.register('AnalyticsOverviewResponse', z.object({
+  generatedAt: z.string().datetime(),
+  status: z.string().openapi({ example: 'ok' }),
+}))
+
 registry.registerPath({
   method: 'get',
   path: '/api/analytics/summary',
@@ -1079,6 +1155,18 @@ registry.registerPath({
       description: 'Analytics summary',
       content: { 'application/json': { schema: z.any() } },
     },
+  },
+})
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/analytics/overview',
+  summary: 'Get analytics overview',
+  tags: ['Analytics'],
+  security: [{ bearerAuth: [] }],
+  responses: {
+    200: jsonResponse('Analytics overview', AnalyticsOverviewResponse),
+    401: jsonResponse('Unauthorized', ErrorEnvelope),
   },
 })
 
@@ -1170,6 +1258,92 @@ registry.registerPath({
   responses: {
     202: { description: 'Job replayed' },
     404: { description: 'Job not found' },
+  },
+})
+
+// GET /api/jobs/depth
+registry.registerPath({
+  method: 'get',
+  path: '/api/jobs/depth',
+  summary: 'Get queue depth report (admin only)',
+  tags: ['Jobs'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    query: z.object({
+      staleLeaseMs: z.string().optional().openapi({ description: 'Optional positive integer stale lease threshold in ms' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'Queue depth report grouped by job type and state',
+      content: { 'application/json': { schema: z.record(z.unknown()) } },
+    },
+    400: jsonResponse('Invalid staleLeaseMs parameter', ErrorEnvelope),
+    401: jsonResponse('Unauthorized', ErrorEnvelope),
+    403: jsonResponse('Forbidden (admin role required)', ErrorEnvelope),
+  },
+})
+
+// POST /api/jobs/sweep
+registry.registerPath({
+  method: 'post',
+  path: '/api/jobs/sweep',
+  summary: 'Sweep stale job leases (admin only)',
+  tags: ['Jobs'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    query: z.object({
+      staleLeaseMs: z.string().optional().openapi({ description: 'Optional positive integer stale lease threshold in ms' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'Stale lease sweep result',
+      content: {
+        'application/json': {
+          schema: z.object({
+            staleLeaseMs: z.number(),
+            reclaimed: z.array(z.unknown()),
+            deadLettered: z.array(z.unknown()),
+          }).passthrough(),
+        },
+      },
+    },
+    400: jsonResponse('Invalid staleLeaseMs parameter', ErrorEnvelope),
+    401: jsonResponse('Unauthorized', ErrorEnvelope),
+    403: jsonResponse('Forbidden (admin role required)', ErrorEnvelope),
+  },
+})
+
+// POST /api/jobs/{id}/retry
+registry.registerPath({
+  method: 'post',
+  path: '/api/jobs/{id}/retry',
+  summary: 'Retry a failed job (admin only)',
+  tags: ['Jobs'],
+  security: [{ bearerAuth: [] }],
+  request: {
+    params: z.object({ id: z.string() }),
+    query: z.object({
+      force: z.enum(['true', 'false']).optional(),
+    }),
+  },
+  responses: {
+    202: {
+      description: 'Job queued for retry',
+      content: {
+        'application/json': {
+          schema: z.object({
+            retried: z.boolean(),
+            job: z.record(z.unknown()),
+          }),
+        },
+      },
+    },
+    400: jsonResponse('Unable to retry job', ErrorEnvelope),
+    401: jsonResponse('Unauthorized', ErrorEnvelope),
+    403: jsonResponse('Forbidden (admin role required)', ErrorEnvelope),
+    404: jsonResponse('Job not found', ErrorEnvelope),
   },
 })
 
