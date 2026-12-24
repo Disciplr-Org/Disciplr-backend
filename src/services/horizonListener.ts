@@ -233,7 +233,18 @@ export class HorizonListener {
         await new Promise<void>((resolve) => {
           this.streamDone = resolve
 
-          const closeStream = (server as any).events()
+          // Trust boundary: @stellar/stellar-sdk's Horizon.Server typings omit the events() builder.
+          const serverWithEvents = server as unknown as {
+            events: () => {
+              cursor: (token: string) => {
+                stream: (opts: {
+                  onmessage: (event: HorizonEvent) => void
+                  onerror: (error: Error) => void
+                }) => () => void
+              }
+            }
+          }
+          const closeStream = serverWithEvents.events()
             .cursor(cursor.toString())
             .stream({
               onmessage: (event: HorizonEvent) => {
@@ -248,7 +259,7 @@ export class HorizonListener {
                 // Tear down this stream connection so the reconnect loop fires.
                 resolve()
               },
-            }) as () => void
+            })
 
           this.streamClose = () => {
             closeStream()

@@ -559,7 +559,12 @@ export class InMemoryJobQueue {
       const message = getErrorMessage(error)
 
       // If the handler marked the error as non-retryable, record failure without dead-lettering
-      if (error && (error as any).nonRetryable) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'nonRetryable' in error &&
+        Boolean((error as { nonRetryable?: unknown }).nonRetryable)
+      ) {
         this.transitionState(job, 'failed', 'non-retryable')
         this.recordFailedJob(job, message)
       } else if (job.attempt < job.maxAttempts) {

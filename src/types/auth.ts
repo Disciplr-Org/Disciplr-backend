@@ -2,6 +2,7 @@ import { UserRole } from './user.js'
 
 export interface AuthenticatedUser {
   userId: string
+  sub?: string
 }
 
 export enum ApiScope {
@@ -44,6 +45,9 @@ export interface JWTPayload {
   walletAddress?: string
   email?: string
   jti?: string
+  sub?: string
+  iat?: number
+  exp?: number
   isEnterprise?: boolean
   enterpriseId?: string
   impersonator?: string

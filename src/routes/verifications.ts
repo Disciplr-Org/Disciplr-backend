@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express'
 import { authenticate } from '../middleware/auth.js'
 import { requireVerifier, requireAdmin } from '../middleware/rbac.js'
-import { recordVerification, listVerifications } from '../services/verifiers.js'
+import { recordVerification, listVerifications, type VerificationRecord } from '../services/verifiers.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { AppError } from '../middleware/errorHandler.js'
 import { createEvidenceReference, EvidenceReference } from '../services/evidence.js'
@@ -94,7 +94,7 @@ verificationsRouter.post('/', authenticate, requireVerifier, async (req: Request
 
   if (scopedIdempotencyKey) {
     try {
-      const cached = await getIdempotentResponse<{ verification: any; evidenceReference: any }>(scopedIdempotencyKey, requestHash)
+      const cached = await getIdempotentResponse<{ verification: VerificationRecord; evidenceReference: EvidenceReference }>(scopedIdempotencyKey, requestHash)
       if (cached !== null) {
         res.status(200).json({ ...cached, idempotency: { key: rawIdempotencyKey, replayed: true } })
         return
@@ -192,16 +192,16 @@ verificationsRouter.post('/', authenticate, requireVerifier, async (req: Request
     }
 
     res.status(201).json(responseBody)
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (scopedIdempotencyKey) {
       failPendingIdempotentResponse(scopedIdempotencyKey, requestHash, error)
     }
 
-    if (error?.name === 'VerificationConflictError') {
+    if (error instanceof Error && error.name === 'VerificationConflictError') {
       return next(AppError.conflict('conflicting verification decision already exists'))
     }
 
-    if (error?.name === 'EvidenceReferenceValidationError') {
+    if (error instanceof Error && error.name === 'EvidenceReferenceValidationError') {
       return next(AppError.validation(error.message))
     }
 
@@ -383,17 +383,18 @@ verificationsRouter.post('/bulk', authenticate, requireVerifier, async (req: Req
       itemResult.verification = rec.verification
       itemResult.evidenceReference = rec.evidenceReference
       succeeded++
-    } catch (error: any) {
+    } catch (error: unknown) {
       failed++
-      if (error?.name === 'VerificationConflictError') {
+      const errObj = error && typeof error === 'object' ? (error as { name?: unknown; message?: unknown; status?: unknown; statusCode?: unknown; code?: unknown }) : undefined
+      if (errObj?.name === 'VerificationConflictError') {
         itemResult.error = {
           code: 'CONFLICT',
           message: 'conflicting verification decision already exists',
         }
-      } else if (error?.name === 'EvidenceReferenceValidationError') {
+      } else if (errObj?.name === 'EvidenceReferenceValidationError') {
         itemResult.error = {
           code: 'VALIDATION_ERROR',
-          message: error.message,
+          message: typeof errObj.message === 'string' ? errObj.message : 'Invalid evidence reference',
         }
       } else if (error instanceof AppError) {
         itemResult.error = {
@@ -401,30 +402,32 @@ verificationsRouter.post('/bulk', authenticate, requireVerifier, async (req: Req
           message: error.message,
         }
       } else {
-        const status: number | undefined = error?.status ?? error?.statusCode
+        const rawStatus = errObj?.status ?? errObj?.statusCode
+        const status: number | undefined = typeof rawStatus === 'number' ? rawStatus : undefined
+        const errCode = typeof errObj?.code === 'string' ? errObj.code : undefined
         let code = 'INTERNAL_ERROR'
         if (status === 400) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'BAD_REQUEST'
+          code = errCode ?? 'BAD_REQUEST'
         } else if (status === 401) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'UNAUTHORIZED'
+          code = errCode ?? 'UNAUTHORIZED'
         } else if (status === 403) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'FORBIDDEN'
+          code = errCode ?? 'FORBIDDEN'
         } else if (status === 404) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'NOT_FOUND'
+          code = errCode ?? 'NOT_FOUND'
         } else if (status === 409) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'CONFLICT'
+          code = errCode ?? 'CONFLICT'
         } else if (status === 413) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'PAYLOAD_TOO_LARGE'
+          code = errCode ?? 'PAYLOAD_TOO_LARGE'
         } else if (status === 422) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'UNPROCESSABLE'
+          code = errCode ?? 'UNPROCESSABLE'
         } else if (status === 429) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'RATE_LIMITED'
+          code = errCode ?? 'RATE_LIMITED'
         } else if (status !== undefined && status >= 500 && status < 600) {
-          code = error?.code && typeof error.code === 'string' ? error.code : 'INTERNAL_ERROR'
+          code = errCode ?? 'INTERNAL_ERROR'
         }
         itemResult.error = {
           code,
-          message: error?.message ?? 'failed to record verification decision',
+          message: typeof errObj?.message === 'string' ? errObj.message : 'failed to record verification decision',
         }
       }
     }

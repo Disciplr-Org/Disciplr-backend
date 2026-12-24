@@ -178,9 +178,9 @@ export const startCohortRefreshScheduler = (intervalMs = 3_600_000): void => {
 
         lastRefreshSuccess = true;
         lastRefreshError = null;
-      } catch (error: any) {
+      } catch (error: unknown) {
         lastRefreshSuccess = false;
-        lastRefreshError = error;
+        lastRefreshError = error instanceof Error ? error : new Error(String(error));
         console.error(
           "[CohortRefreshScheduler] Failed to refresh materialized view:",
           error,
@@ -223,9 +223,9 @@ export const startCohortRefreshScheduler = (intervalMs = 3_600_000): void => {
 
       lastRefreshSuccess = true;
       lastRefreshError = null;
-    } catch (error: any) {
+    } catch (error: unknown) {
       lastRefreshSuccess = false;
-      lastRefreshError = error;
+      lastRefreshError = error instanceof Error ? error : new Error(String(error));
       console.error(
         "[CohortRefreshScheduler] Failed to refresh materialized view:",
         error,

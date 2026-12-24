@@ -48,7 +48,7 @@ export interface ExportJob {
   targetUserId?: string
   scope: ExportScope
   format: ExportFormat
-  columns?: Record<keyof ExportData, string[]>
+  columns?: Partial<Record<keyof ExportData, string[]>>
   status: JobStatus
   createdAt: string
   completedAt?: string
@@ -69,7 +69,7 @@ export interface EnqueueExportJobInput {
   targetUserId?: string
   scope: ExportScope
   format: ExportFormat
-  columns?: Record<keyof ExportData, string[]>
+  columns?: Partial<Record<keyof ExportData, string[]>>
   idempotencyKey?: string
   maxAttempts?: number
 }
@@ -748,7 +748,7 @@ const csvCellOptions = {
 export function createStreamingExportReadable(
   data: ExportData,
   format: Exclude<ExportFormat, 'json'>,
-  columns?: Record<keyof ExportData, string[]>,
+  columns?: Partial<Record<keyof ExportData, string[]>>,
 ): { readable: Readable; filename: string } {
   const filteredData = filterExportData(data, columns)
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -790,7 +790,7 @@ export function createStreamingExportReadable(
 
 function filterExportData(
   data: ExportData,
-  columns?: Record<keyof ExportData, string[]>,
+  columns?: Partial<Record<keyof ExportData, string[]>>,
 ): ExportData {
   const result: ExportData = {}
 
@@ -831,7 +831,7 @@ function filterCsvSchema(
 export function serializeExportData(
   data: ExportData,
   format: ExportFormat,
-  columns?: Record<keyof ExportData, string[]>,
+  columns?: Partial<Record<keyof ExportData, string[]>>,
 ): { buffer?: Buffer; filename: string; readable?: Readable } {
   const filteredData = filterExportData(data, columns)
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-')

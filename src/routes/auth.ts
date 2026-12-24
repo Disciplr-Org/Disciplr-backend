@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express'
+import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { AuthService } from '../services/auth.service.js'
 import {
@@ -388,7 +389,7 @@ authRouter.post('/users/:id/role', requireJson, authenticate, requireStepUp(), a
   const targetUserId = paramsResult.data.id
   const nextRole = bodyResult.data.role
 
-  const outcome = await prisma.$transaction(async (tx: any) => {
+  const outcome = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     const existing = await tx.user.findUnique({
       where: { id: targetUserId },
       select: authUserSelect,

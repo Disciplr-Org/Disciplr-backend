@@ -324,7 +324,7 @@ export function parseAuthenticatorData(data: Buffer): ParsedAuthenticatorData {
 
 export interface CoseKeyInfo {
   alg: number
-  jwk: Record<string, string>
+  jwk: crypto.JsonWebKey
 }
 
 export function coseToJwk(cosePublicKey: Buffer | string): CoseKeyInfo {
@@ -380,7 +380,7 @@ export function coseToJwk(cosePublicKey: Buffer | string): CoseKeyInfo {
 
 export function coseToKeyObject(cosePublicKey: Buffer | string): KeyObject {
   const { jwk } = coseToJwk(cosePublicKey)
-  return crypto.createPublicKey({ key: jwk as any, format: 'jwk' })
+  return crypto.createPublicKey({ key: jwk, format: 'jwk' })
 }
 
 export function verifySignatureWithKey(
@@ -415,7 +415,7 @@ export function verifyAssertionSignature(input: VerifyAssertionSignatureInput): 
       ? base64UrlDecode(input.publicKey)
       : input.publicKey
     const { alg, jwk } = coseToJwk(keyBytes)
-    const key = crypto.createPublicKey({ key: jwk as any, format: 'jwk' })
+    const key = crypto.createPublicKey({ key: jwk, format: 'jwk' })
 
     const authenticatorData = fieldToBytes(input.authenticatorData)
     const clientDataJSON = fieldToBytes(input.clientDataJSON)
@@ -611,7 +611,7 @@ export function verifyRegistrationAttestation(
       if (cose.alg !== alg) {
         throw new WebAuthnVerificationError('Packed attestation algorithm mismatch')
       }
-      key = crypto.createPublicKey({ key: cose.jwk as any, format: 'jwk' })
+      key = crypto.createPublicKey({ key: cose.jwk, format: 'jwk' })
     }
 
     if (!verifySignatureWithKey(key, alg, signedData, sig)) {

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import db from '../db/index.js'
 import { UserRole, UserStatus, User } from '../types/user.js'
 import { getPrisma } from '../lib/prismaScope.js'
@@ -186,7 +187,7 @@ export class UserService {
       return null
     }
 
-    await getPrisma().$transaction(async (tx: any) => {
+    await getPrisma().$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.refreshToken.deleteMany({
         where: { userId: id }
       })

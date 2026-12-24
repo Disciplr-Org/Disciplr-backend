@@ -34,7 +34,20 @@ export interface ConfirmationTokenEntry {
   createdAt: number
 }
 
-function rowToEntry(row: any): ConfirmationTokenEntry {
+interface ConfirmationTokenRow {
+  token_id: string
+  user_id: string
+  action: string
+  scope: string | null
+  expires_at: string | Date
+  used: boolean
+  dual_control_required: boolean
+  approved_by: string | null
+  approved_at: string | Date | null
+  created_at: string | Date
+}
+
+function rowToEntry(row: ConfirmationTokenRow): ConfirmationTokenEntry {
   return {
     tokenId: row.token_id,
     userId: row.user_id,
@@ -144,10 +157,12 @@ export const requireConfirmationToken =
   (req: Request, res: Response, next: NextFunction): void => {
     const action =
       typeof actionOrResolver === 'function' ? actionOrResolver(req) : actionOrResolver
-    const userId = (req as any).user?.userId
+    const userId = req.user?.userId
+    const body = req.body as Record<string, unknown> | undefined
+    const bodyToken = typeof body?.confirmationToken === 'string' ? body.confirmationToken : undefined
     const tokenId =
       (req.headers['x-confirmation-token'] as string | undefined) ??
-      (req.body as any)?.confirmationToken
+      bodyToken
 
     if (!userId || !tokenId) {
       res.status(403).json({
@@ -172,7 +187,7 @@ export const requireConfirmationToken =
           return
         }
 
-        ;(req as any).confirmationTokenEntry = entry
+        req.confirmationTokenEntry = entry
         next()
       })
       .catch((err) => {

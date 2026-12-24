@@ -120,7 +120,7 @@ export const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
  * collision-resistant) when no valid header is present.
  */
 export function getOrGenerateCorrelationId(
-  req: any,
+  req: { headers: Record<string, string | string[] | undefined> },
 ): string {
   const headers = req?.headers ?? {}
   const candidates = [headers['x-correlation-id'], headers['x-request-id']]

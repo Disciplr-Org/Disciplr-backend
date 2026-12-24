@@ -165,7 +165,7 @@ export const generateAccessToken = (
     process.env.JWT_ACCESS_EXPIRES_IN ??
     resolvedEnv?.JWT_ACCESS_EXPIRES_IN ??
     '15m'
-  ) as any;
+  ) as jwt.SignOptions['expiresIn'];
   const currentKey = getCurrentKey(keys);
   if (!currentKey) {
     // Fallback to single secret for legacy setups
@@ -229,11 +229,11 @@ export const generateRefreshToken = (payload: { userId: string; jti?: string }, 
   const currentKey = getCurrentKey(keys);
   if (!currentKey) {
     return jwt.sign(payload, REFRESH_SECRET, {
-      expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as any,
+      expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'],
     });
   }
   return jwt.sign(payload, currentKey.secret, {
-    expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as any,
+    expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'],
     header: { kid: currentKey.kid, alg: 'HS256' },
   });
 };
@@ -241,7 +241,7 @@ export const generateRefreshToken = (payload: { userId: string; jti?: string }, 
 // --------------- JWT Verification ---------------
 export const verifyAccessToken = (token: string, env?: Env) => {
   // Try to read kid from header first
-  const decodedHeader = jwt.decode(token, { complete: true }) as any;
+  const decodedHeader = jwt.decode(token, { complete: true }) as { header?: { kid?: string } } | null;
   const kid = decodedHeader?.header?.kid;
   let keys: JwtKey[] = [];
   let resolvedEnv: Env | undefined;
@@ -271,7 +271,7 @@ export const verifyAccessToken = (token: string, env?: Env) => {
 };
 
 export const verifyRefreshToken = (token: string, env?: Env) => {
-  const decodedHeader = jwt.decode(token, { complete: true }) as any;
+  const decodedHeader = jwt.decode(token, { complete: true }) as { header?: { kid?: string } } | null;
   const kid = decodedHeader?.header?.kid;
   let keys: JwtKey[] = [];
   try {

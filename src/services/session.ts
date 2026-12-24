@@ -132,10 +132,10 @@ export const cleanupExpiredSessions = async (
       query.andWhere('id', '>', lastId)
     }
 
-    const rows = await query
+    const rows = (await query) as Array<{ id: string }>
     if (rows.length === 0) break
 
-    const idsToDelete = rows.map((r: any) => r.id)
+    const idsToDelete = rows.map((r) => r.id)
     const deleted: number = await knex('sessions')
       .whereIn('id', idsToDelete)
       .delete()
