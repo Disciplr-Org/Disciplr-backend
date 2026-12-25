@@ -126,19 +126,66 @@ export class AuthService {
         }
     }
 
-    static async changePassword(userId: string, newPassword: string) {
+    static async changePassword(
+        userId: string,
+        currentPassword: string,
+        newPassword: string,
+        options: { keepJti?: string } = {},
+    ) {
+        if (currentPassword === newPassword) {
+            throw AppError.badRequest('New password must be different from current password')
+        }
+
         const prisma = getPrisma()
         const user = await prisma.user.findUnique({ where: { id: userId } })
         if (!user) {
-            throw new Error('User not found')
+            throw AppError.unauthorized('Invalid current password')
+        }
+
+        const hashToCheck = user.passwordHash ?? DUMMY_PASSWORD_HASH
+        const isCurrentValid = await comparePassword(currentPassword, hashToCheck)
+        if (!isCurrentValid) {
+            throw AppError.unauthorized('Invalid current password')
         }
 
         await this.ensurePasswordIsAllowed(newPassword, { userId, email: user.email })
         const hashedPassword = await hashPassword(newPassword)
-        const updatedUser = await prisma.user.update({
-            where: { id: userId },
-            data: { passwordHash: hashedPassword },
+        const now = new Date()
+
+        const updatedUser = await prisma.$transaction(async (tx: any) => {
+            const updated = await tx.user.update({
+                where: { id: userId },
+                data: { passwordHash: hashedPassword },
+            })
+
+            await tx.refreshToken.updateMany({
+                where: { userId, revokedAt: null },
+                data: { revokedAt: now },
+            })
+
+            if (options.keepJti) {
+                await tx.$executeRaw`
+                    UPDATE "sessions"
+                    SET "revoked_at" = ${now}
+                    WHERE "user_id" = ${userId}
+                      AND "revoked_at" IS NULL
+                      AND "jti" <> ${options.keepJti}
+                `
+            } else {
+                await tx.$executeRaw`
+                    UPDATE "sessions"
+                    SET "revoked_at" = ${now}
+                    WHERE "user_id" = ${userId}
+                      AND "revoked_at" IS NULL
+                `
+            }
+
+            return updated
         })
+
+        await this.emitSecurityAudit('auth.password_changed', 'user', userId, {
+            keptCurrentSession: Boolean(options.keepJti),
+        }, userId)
 
         return { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role }
     }

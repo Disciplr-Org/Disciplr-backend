@@ -6,7 +6,7 @@ import helmet from 'helmet'
 import { config } from './config/index.js'
 import { corsOptions } from './config/cors.js'
 import { requestLogger } from './middleware/requestLogger.js'
-import { AUTH_JSON_MAX_BYTES, JOBS_JSON_MAX_BYTES } from './middleware/requestBodyLimits.js'
+import { AUTH_JSON_MAX_BYTES, JOBS_JSON_MAX_BYTES, OAUTH_JSON_MAX_BYTES } from './middleware/requestBodyLimits.js'
 import { adminRouter } from './routes/admin.js'
 import { notificationsRouter } from './routes/notifications.js'
 import { metricsRouter } from './routes/metrics.js'
@@ -156,6 +156,8 @@ app.use(cors(corsOptions))
 // Limits apply to both the legacy and versioned paths.
 app.use('/api/auth', express.json({ limit: AUTH_JSON_MAX_BYTES }))
 app.use('/api/v1/auth', express.json({ limit: AUTH_JSON_MAX_BYTES }))
+app.use('/api/oauth', express.json({ limit: OAUTH_JSON_MAX_BYTES }))
+app.use('/api/v1/oauth', express.json({ limit: OAUTH_JSON_MAX_BYTES }))
 app.use('/api/jobs/enqueue', express.json({ limit: JOBS_JSON_MAX_BYTES }))
 app.use('/api/v1/jobs/enqueue', express.json({ limit: JOBS_JSON_MAX_BYTES }))
 app.use(express.json())

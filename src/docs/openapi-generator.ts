@@ -123,13 +123,13 @@ const DeepHealthResponse = registry.register('DeepHealthResponse', z.object({
   status: z.enum(['ok', 'degraded', 'error']).openapi({ example: 'ok' }),
   timestamp: z.string().datetime(),
   uptime: z.number(),
-  details: z.record(z.unknown()),
+  details: z.record(z.string(), z.unknown()),
 }))
 
 const SecurityHealthResponse = registry.register('SecurityHealthResponse', z.object({
   timestamp: z.string().datetime(),
   privacy: z.object({
-    categoryCounts: z.record(z.number()),
+    categoryCounts: z.record(z.string(), z.number()),
   }).optional(),
   deferredReminders: z.object({
     pendingCount: z.number().nullable(),
@@ -1278,7 +1278,7 @@ registry.registerPath({
   responses: {
     200: {
       description: 'Queue depth report grouped by job type and state',
-      content: { 'application/json': { schema: z.record(z.unknown()) } },
+      content: { 'application/json': { schema: z.record(z.string(), z.unknown()) } },
     },
     400: jsonResponse('Invalid staleLeaseMs parameter', ErrorEnvelope),
     401: jsonResponse('Unauthorized', ErrorEnvelope),
@@ -1337,7 +1337,7 @@ registry.registerPath({
         'application/json': {
           schema: z.object({
             retried: z.boolean(),
-            job: z.record(z.unknown()),
+            job: z.record(z.string(), z.unknown()),
           }),
         },
       },
@@ -3974,8 +3974,8 @@ registry.registerPath({
     },
   ],
   request: {
-    required: false,
     body: {
+      required: false,
       content: {
         'application/json': {
           schema: z.object({
@@ -4058,8 +4058,8 @@ registry.registerPath({
   tags: ['Audit Logs'],
   security: ADMIN_SECURITY_SECURITY,
   request: {
-    required: false,
     body: {
+      required: false,
       content: { 'application/json': { schema: AuditLogVerifyRequestSchema } },
     },
   },
@@ -4115,7 +4115,7 @@ export const WebhookDeadLetterSchema = registry.register(
     subscriber_id: z.string().uuid().openapi({ example: '123e4567-e89b-12d3-a456-426614174001' }),
     event_id: z.string().openapi({ example: 'evt_123' }),
     event_type: z.string().openapi({ example: 'vault.failed' }),
-    payload: z.record(z.unknown()).nullable().openapi({ example: { vaultId: 'vault_1' } }),
+    payload: z.record(z.string(), z.unknown()).nullable().openapi({ example: { vaultId: 'vault_1' } }),
     last_error: z.string().nullable().openapi({ example: 'Connection timeout' }),
     attempts: z.number().int().openapi({ example: 3 }),
     failed_at: z.string().datetime().openapi({ example: '2026-06-02T10:00:00Z' }),

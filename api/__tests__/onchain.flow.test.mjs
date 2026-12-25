@@ -7,7 +7,7 @@ import { MemoryStore } from '../../apilib/store.mjs'
 import { setServerForTests } from '../../apilib/soroban.mjs'
 import { resetMemoryBuckets } from '../../apilib/rateLimit.mjs'
 
-const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
+const sdk = createRequire(import.meta.url)('stellar-sdk-v14')
 const { Keypair, Account, TransactionBuilder, StrKey, authorizeInvocation, xdr } = sdk
 
 const PASS = 'Test SDF Network ; September 2015'

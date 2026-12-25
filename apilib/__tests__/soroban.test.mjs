@@ -18,7 +18,7 @@ const jestCompat = isJest ? (await import('@jest/globals')).jest : {
 }
 const { toStroops, createVaultArgs, stakeArgs, buildCreateVaultTx, buildExtendDeadlineTx, verifySignedTx, submitAndWait, decodeContractError, OnchainError, buildInvocationArgs, expectedArgs, CONTRACT_ERRORS } = sorobanModule
 
-const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
+const sdk = createRequire(import.meta.url)('stellar-sdk-v14')
 const { Keypair, Account, Address, Contract, TransactionBuilder, StrKey, scValToNative, authorizeInvocation, xdr } = sdk
 
 const PASS = 'Test SDF Network ; September 2015'
