@@ -36,7 +36,7 @@ module.exports = {
   //
   // tests/multiVerifier.test.ts was previously excluded because it imported
   // 'bun:test' and used mock.module(). It has been ported to Jest ESM
-  // (jest.unstable_mockModule + dynamic await import) in issue #1823 and
+  // (jest.unstable_mockModule + dynamic await import) in issue #2000 and
   // is no longer excluded.
   testPathIgnorePatterns: [
     "/node_modules/",
