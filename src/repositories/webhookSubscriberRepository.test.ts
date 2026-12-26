@@ -54,3 +54,53 @@ describe('WebhookSubscriberRepository event decoding', () => {
     await expect(missing.findById('subscriber-1')).resolves.toMatchObject({ events: [] })
   })
 })
+
+describe('WebhookSubscriberRepository create', () => {
+  function makeInsertDb() {
+    let insertedPayload: Record<string, unknown> | undefined
+    const returning = jest.fn().mockImplementation(async () => [
+      {
+        ...makeRow(insertedPayload?.events ?? '[]'),
+        active: insertedPayload?.active ?? true,
+      },
+    ])
+    const insert = jest.fn().mockImplementation((payload: Record<string, unknown>) => {
+      insertedPayload = payload
+      return { returning }
+    })
+    const db = jest.fn().mockReturnValue({ insert }) as unknown as Knex
+    return { db, insert }
+  }
+
+  it('persists active: false when provided', async () => {
+    const { db, insert } = makeInsertDb()
+    const repo = new WebhookSubscriberRepository(db)
+
+    const subscriber = await repo.create({
+      organizationId: 'org-1',
+      url: 'https://hooks.example.test/webhook',
+      secret: 'a-valid-secret-key',
+      events: [],
+      active: false,
+    })
+
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ active: false }))
+    expect(subscriber.active).toBe(false)
+    expect(subscriber.events).toEqual([])
+  })
+
+  it('defaults active to true when omitted', async () => {
+    const { db, insert } = makeInsertDb()
+    const repo = new WebhookSubscriberRepository(db)
+
+    const subscriber = await repo.create({
+      organizationId: 'org-1',
+      url: 'https://hooks.example.test/webhook',
+      secret: 'a-valid-secret-key',
+      events: ['vault_created'],
+    })
+
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ active: true }))
+    expect(subscriber.active).toBe(true)
+  })
+})

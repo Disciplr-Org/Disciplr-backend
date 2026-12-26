@@ -66,7 +66,7 @@ webhookRouter.post(
       }
 
       const secret = randomUUID().replace(/-/g, '')
-      const subscription = await addSubscriber(orgId, url, secret, events)
+      const subscription = await addSubscriber(orgId, url, secret, events, { active })
 
       return res.status(201).json({
         secret,

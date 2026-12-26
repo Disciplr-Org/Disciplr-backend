@@ -186,6 +186,74 @@ describe('happy path', () => {
       .send({ url: 'https://hooks.example.com/cb', events: ['vault_created'], active: true })
 
     expect(res.status).toBe(201)
-    expect(mockAddSubscriber).toHaveBeenCalledWith(ORG, expect.any(String), expect.any(String), ['vault_created'])
+    expect(res.body.subscription.active).toBe(true)
+    expect(mockAddSubscriber).toHaveBeenCalledWith(
+      ORG,
+      'https://hooks.example.com/cb',
+      expect.any(String),
+      ['vault_created'],
+      { active: true },
+    )
+  })
+
+  it('defaults active to true when omitted', async () => {
+    mockIsUrlAllowed.mockReturnValue(true)
+    mockAddSubscriber.mockResolvedValue(makeSub({ active: true }))
+
+    const res = await request(app)
+      .post('/api/webhooks')
+      .query({ orgId: ORG })
+      .send({ url: 'https://hooks.example.com/cb', events: ['vault_created'] })
+
+    expect(res.status).toBe(201)
+    expect(res.body.subscription.active).toBe(true)
+    expect(mockAddSubscriber).toHaveBeenCalledWith(
+      ORG,
+      'https://hooks.example.com/cb',
+      expect.any(String),
+      ['vault_created'],
+      { active: true },
+    )
+  })
+
+  it('creates a paused subscriber when active is false', async () => {
+    mockIsUrlAllowed.mockReturnValue(true)
+    mockAddSubscriber.mockResolvedValue(makeSub({ active: false }))
+
+    const res = await request(app)
+      .post('/api/webhooks')
+      .query({ orgId: ORG })
+      .send({ url: 'https://hooks.example.com/cb', events: ['vault_created'], active: false })
+
+    expect(res.status).toBe(201)
+    expect(res.body.subscription.active).toBe(false)
+    expect(mockAddSubscriber).toHaveBeenCalledWith(
+      ORG,
+      'https://hooks.example.com/cb',
+      expect.any(String),
+      ['vault_created'],
+      { active: false },
+    )
+  })
+
+  it('accepts an inactive subscriber with empty events', async () => {
+    mockIsUrlAllowed.mockReturnValue(true)
+    mockAddSubscriber.mockResolvedValue(makeSub({ events: [], active: false }))
+
+    const res = await request(app)
+      .post('/api/webhooks')
+      .query({ orgId: ORG })
+      .send({ url: 'https://hooks.example.com/cb', events: [], active: false })
+
+    expect(res.status).toBe(201)
+    expect(res.body.subscription.active).toBe(false)
+    expect(res.body.subscription.events).toEqual([])
+    expect(mockAddSubscriber).toHaveBeenCalledWith(
+      ORG,
+      'https://hooks.example.com/cb',
+      expect.any(String),
+      [],
+      { active: false },
+    )
   })
 })
