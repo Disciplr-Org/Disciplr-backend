@@ -4,6 +4,11 @@ import tsParser from '@typescript-eslint/parser'
 
 export default [
   {
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error',
+    },
+  },
+  {
     ...js.configs.recommended,
     files: ['**/*.js'],
   },

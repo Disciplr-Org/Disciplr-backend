@@ -236,7 +236,7 @@ export const graphqlCostRule: ValidationRule = (context) => {
 
         const cost = operationCost(
           operation.selectionSet,
-          rootType,
+          rootType ?? undefined,
           new Set(),
           variableDefaults,
         )

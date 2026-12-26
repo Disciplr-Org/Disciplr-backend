@@ -8,6 +8,32 @@ const mockUtcNow = jest.fn<any>().mockReturnValue('2025-01-01T00:00:00Z')
 const mockCreateAuditLog = jest.fn<any>()
 const mockVaultFindMany = jest.fn<any>()
 const mockVaultDeleteMany = jest.fn<any>()
+const mockNotificationFindMany = jest.fn<any>().mockResolvedValue([])
+const mockUserFindUnique = jest.fn<any>().mockResolvedValue(null)
+const mockGetUserPreferences = jest.fn<any>().mockResolvedValue({
+  id: null,
+  user_id: 'user',
+  timezone: 'UTC',
+  quiet_hours_enabled: false,
+  quiet_hours_start: '22:00',
+  quiet_hours_end: '08:00',
+  created_at: '2025-01-01T00:00:00Z',
+  updated_at: '2025-01-01T00:00:00Z',
+})
+
+const mockDb: any = jest.fn(() => {
+  const query: any = {
+    where: jest.fn<any>(() => query),
+    whereIn: jest.fn<any>(() => query),
+    select: jest.fn<any>(() => query),
+    orderBy: jest.fn<any>(() => query),
+    limit: jest.fn<any>(() => query),
+    first: jest.fn<any>(() => Promise.resolve(null)),
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+      Promise.resolve([]).then(resolve, reject),
+  }
+  return query
+})
 
 // Mock rate limiter to a no-op so route tests aren't throttled by the singleton
 jest.unstable_mockModule('../middleware/rateLimiter.js', () => ({
@@ -32,7 +58,21 @@ jest.unstable_mockModule('../lib/prisma.js', () => ({
       findMany: mockVaultFindMany,
       deleteMany: mockVaultDeleteMany,
     },
+    notification: {
+      findMany: mockNotificationFindMany,
+    },
+    user: {
+      findUnique: mockUserFindUnique,
+    },
   },
+}))
+
+jest.unstable_mockModule('../db/index.js', () => ({
+  default: mockDb,
+}))
+
+jest.unstable_mockModule('../services/userNotificationPreferences.service.js', () => ({
+  getUserPreferences: mockGetUserPreferences,
 }))
 
 const { privacyRouter, privacyAbuseMonitor } = await import('../routes/privacy.js')

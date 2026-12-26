@@ -108,6 +108,53 @@ export const listUserMemberships = async (
   return db('memberships').where({ user_id: userId }).select('*')
 }
 
+export interface UserOrganizationSummary {
+  id: string
+  name: string
+  slug: string
+  role: string
+}
+
+export const listUserOrganizations = async (
+  userId: string,
+  options: { limit?: number } = {},
+): Promise<UserOrganizationSummary[]> => {
+  const rows = await db('memberships')
+    .join('organizations', 'memberships.organization_id', 'organizations.id')
+    .where({ 'memberships.user_id': userId })
+    .select(
+      'organizations.id',
+      'organizations.name',
+      'organizations.slug',
+      'memberships.role',
+    )
+
+  const byOrg = new Map<string, UserOrganizationSummary>()
+  for (const row of rows as UserOrganizationSummary[]) {
+    const existing = byOrg.get(row.id)
+    if (!existing) {
+      byOrg.set(row.id, {
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        role: row.role,
+      })
+    } else {
+      existing.role = pickHigherOrgRole(existing.role, row.role)
+    }
+  }
+
+  const sorted = Array.from(byOrg.values()).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )
+
+  if (options.limit !== undefined) {
+    return sorted.slice(0, options.limit)
+  }
+
+  return sorted
+}
+
 export const listOrgMemberships = async (
   orgId: string,
   options: { page?: number; pageSize?: number } = {},

@@ -179,6 +179,7 @@ jest.unstable_mockModule('../services/featureFlags.js', () => ({
   setFlag: jest.fn(),
   isValidFeatureFlag: jest.fn(),
   getAllFlags: jest.fn(),
+  clearCache: jest.fn(),
 }))
 jest.unstable_mockModule('../security/abuse-monitor.js', () => ({ getAbuseCategoryCounts: jest.fn(() => ({})) }))
 jest.unstable_mockModule('../lib/auth-utils.js', () => ({ generateImpersonationToken: jest.fn(), parseExpiresInToMs: jest.fn() }))

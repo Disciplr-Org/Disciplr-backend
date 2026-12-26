@@ -30,19 +30,20 @@ module.exports = {
   // at least one test") when testMatch picks them up by filename. Excluding
   // them keeps `npm test` green without deleting the test source. The
   // node:test API integration suites listed below (including the apilib
-  // suites) run via `npm run test:api`. The prismaScope suites below have
-  // been ported to Jest and are intentionally not excluded.
+  // suites) run via `npm run test:api`. Suites that have been ported to
+  // Jest (e.g. the prismaScope, privacy-logger allowlist and apiKeyScopes
+  // suites) are intentionally not excluded.
+  //
+  // tests/multiVerifier.test.ts was previously excluded because it imported
+  // 'bun:test' and used mock.module(). It has been ported to Jest ESM
+  // (jest.unstable_mockModule + dynamic await import) in issue #1823 and
+  // is no longer excluded.
   testPathIgnorePatterns: [
     "/node_modules/",
     // bun:test / mock.module()
-    "<rootDir>/api/__tests__/evidence.test.mjs",
-    "<rootDir>/src/tests/privacy-logger.allowlist.test.ts",
-    "<rootDir>/tests/multiVerifier.test.ts",
-    // node:test
-    "<rootDir>/src/tests/vaultValidation.destination.test.ts",
-    "<rootDir>/src/tests/apiKeyScopes.test.ts",
     // node:test API integration suites, run via `npm run test:api`
     "<rootDir>/api/__tests__/contract.test.mjs",
+    "<rootDir>/api/__tests__/evidence.test.mjs",
     "<rootDir>/api/__tests__/onchain.flow.test.mjs",
     "<rootDir>/api/__tests__/expiry.test.mjs",
     "<rootDir>/api/__tests__/fail.test.mjs",

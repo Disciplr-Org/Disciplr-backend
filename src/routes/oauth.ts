@@ -5,6 +5,7 @@ import { oauthTokenRequestSchema } from '../lib/apiCredentialSchemas.js'
 import { validateApiKey } from '../services/apiKeys.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { requireJson } from '../middleware/requireJson.js'
+import { OAUTH_JSON_MAX_BYTES } from '../middleware/requestBodyLimits.js'
 import { authRateLimiter } from '../middleware/rateLimiter.js'
 import { getEnv } from '../config/index.js'
 import type { ApiScope } from '../types/auth.js'
@@ -47,7 +48,7 @@ export const resolveTokenTtlSeconds = (): number => {
   return parsed
 }
 
-const oauthJson = requireJson({ maxBytes: 16384 })
+const oauthJson = requireJson({ maxBytes: OAUTH_JSON_MAX_BYTES })
 
 /**
  * Retrieve the JWT secret from validated configuration.

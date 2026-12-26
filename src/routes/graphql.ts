@@ -15,10 +15,23 @@ import { graphqlCostRule } from './graphqlCost.js'
 import DataLoader from 'dataloader'
 import { requireOrgAccess } from '../middleware/orgAuth.js'
 import { getVaultById, listVaultsByOrg } from '../services/vaultStore.js'
-import { getAnalyticsByPeriod } from '../services/analytics.service.js'
 import { listVerifications, VerificationRecord } from '../services/verifiers.js'
+import { getOrgAnalytics } from '../services/orgAnalytics.js'
 import { authenticate } from '../middleware/auth.js'
 import { encodeCursor } from '../utils/pagination.js'
+
+/** Periods accepted by the analytics resolvers. */
+export const VALID_ANALYTICS_PERIODS = ['7d', '30d', '90d', '1y'] as const
+type AnalyticsPeriod = typeof VALID_ANALYTICS_PERIODS[number]
+
+function assertValidPeriod(period: string): asserts period is AnalyticsPeriod {
+  if (!(VALID_ANALYTICS_PERIODS as readonly string[]).includes(period)) {
+    throw new GraphQLError(
+      `Invalid period "${period}". Accepted values: ${VALID_ANALYTICS_PERIODS.join(', ')}.`,
+      { extensions: { code: 'BAD_USER_INPUT' } },
+    )
+  }
+}
 
 export const GRAPHQL_MAX_DEPTH = 5
 
@@ -27,6 +40,8 @@ interface GqlContext {
   orgId: string
   loaders: ReturnType<typeof createLoaders>
 }
+
+type OrgAnalyticsKey = `${string}:${string}` // "orgId:period"
 
 // Throws a GraphQL-layer Forbidden error if the caller's org doesn't match
 function assertOrgScope(context: GqlContext, resourceOrgId: string | null | undefined): void {
@@ -56,6 +71,25 @@ const createLoaders = (orgVaultIds: Set<string>) => ({
     }
     return targetIds.map(id => grouped.get(id) ?? [])
   }),
+  /**
+   * Per-request cache for org analytics, keyed by "orgId:period".
+   * Deduplicates concurrent lookups (e.g. many vaults in one query) so we
+   * hit the database once regardless of how many Vault.analytics fields are
+   * resolved in a single request.
+   */
+  orgAnalyticsLoader: new DataLoader<OrgAnalyticsKey, ReturnType<typeof getOrgAnalytics> extends Promise<infer T> ? T : never>(
+    async (keys) => {
+      // Keys are unique by DataLoader's cache — one DB call per distinct "orgId:period".
+      return Promise.all(
+        keys.map((key) => {
+          const colonIdx = key.indexOf(':')
+          const orgId = key.slice(0, colonIdx)
+          return getOrgAnalytics(orgId)
+        }),
+      )
+    },
+    { cache: true },
+  ),
 })
 
 // --- Types ---
@@ -107,6 +141,22 @@ const AnalyticsType = new GraphQLObjectType({
   },
 })
 
+/**
+ * Org-scoped analytics type. Mirrors OrgAnalyticsResult.analytics from
+ * src/services/orgAnalytics.ts. Returned by both Vault.analytics (deprecated)
+ * and the root orgAnalytics query.
+ */
+const OrgAnalyticsType = new GraphQLObjectType({
+  name: 'OrgAnalytics',
+  fields: {
+    totalCapital: { type: GraphQLString },
+    successRate: { type: GraphQLFloat },
+    activeVaults: { type: GraphQLInt },
+    completedVaults: { type: GraphQLInt },
+    failedVaults: { type: GraphQLInt },
+  },
+})
+
 const VaultType = new GraphQLObjectType({
   name: 'Vault',
   fields: () => ({
@@ -128,7 +178,23 @@ const VaultType = new GraphQLObjectType({
     },
     analytics: {
       type: AnalyticsType,
-      resolve: async (_vault, _args, _context: GqlContext) => getAnalyticsByPeriod('30d'),
+      deprecationReason: 'Use the root orgAnalytics query instead. This field returns org-scoped totals and will be removed in a future version.',
+      resolve: async (_vault, _args, context: GqlContext) => {
+        const result = await context.loaders.orgAnalyticsLoader.load(
+          `${context.orgId}:30d` as OrgAnalyticsKey,
+        )
+        // Map OrgAnalyticsResult.analytics into the AnalyticsType shape
+        return {
+          totalVaults: result.analytics.activeVaults + result.analytics.completedVaults + result.analytics.failedVaults,
+          activeVaults: result.analytics.activeVaults,
+          completedVaults: result.analytics.completedVaults,
+          failedVaults: result.analytics.failedVaults,
+          totalLockedCapital: result.analytics.totalCapital,
+          activeCapital: result.analytics.totalCapital,
+          successRate: result.analytics.successRate,
+          lastUpdated: result.generatedAt,
+        }
+      },
     },
   }),
 })
@@ -194,6 +260,26 @@ const RootQuery = new GraphQLObjectType({
             endCursor: page.nextCursor,
           },
         }
+      },
+    },
+    /**
+     * Org-scoped analytics for the requesting organisation.
+     * `period` is accepted for forward-compatibility but currently only
+     * influences labelling — the underlying query is always all-time.
+     * Accepted values: 7d | 30d | 90d | 1y. Any other value → BAD_USER_INPUT.
+     */
+    orgAnalytics: {
+      type: OrgAnalyticsType,
+      args: {
+        period: { type: GraphQLString, defaultValue: '30d' },
+      },
+      resolve: async (_root, args: { period?: string }, context: GqlContext) => {
+        const period = args.period ?? '30d'
+        assertValidPeriod(period)
+        const result = await context.loaders.orgAnalyticsLoader.load(
+          `${context.orgId}:${period}` as OrgAnalyticsKey,
+        )
+        return result.analytics
       },
     },
   },

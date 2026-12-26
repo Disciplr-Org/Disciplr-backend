@@ -76,7 +76,7 @@ export function checkAddressSafety(address: string): UnsafeAddressResult {
   }
 
   try {
-    let pubkey: Buffer
+    let pubkey: Uint8Array
     if (isValidEd) {
       pubkey = StrKey.decodeEd25519PublicKey(address)
     } else {
@@ -345,7 +345,7 @@ export const createVaultSchema = z
     if (StrKey.isValidMed25519PublicKey(data.destinations.success)) {
       try {
         const decoded = StrKey.decodeMed25519PublicKey(data.destinations.success)
-        const memoId = decoded.readBigUInt64BE(32)
+        const memoId = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength).getBigUint64(32, false)
         if (memoId < 0n) {
           ctx.addIssue({
             code: 'custom',
@@ -364,7 +364,7 @@ export const createVaultSchema = z
     if (StrKey.isValidMed25519PublicKey(data.destinations.failure)) {
       try {
         const decoded = StrKey.decodeMed25519PublicKey(data.destinations.failure)
-        const memoId = decoded.readBigUInt64BE(32)
+        const memoId = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength).getBigUint64(32, false)
         if (memoId < 0n) {
           ctx.addIssue({
             code: 'custom',
@@ -383,6 +383,42 @@ export const createVaultSchema = z
   })
 
 export type ParsedCreateVaultInput = z.infer<typeof createVaultSchema>
+
+// ─── Vault patch schema ──────────────────────────────────────────────────────
+
+/**
+ * Fields the route accepts for `PATCH /api/vaults/:id`.
+ *
+ * This is an allow-list: `status` and `creator` are deliberately absent because
+ * status changes go through the cancel and dispute routes and ownership never
+ * changes over PATCH. `.strict()` rejects every unknown key, so a body such as
+ * `{ status: 'completed' }` or `{ foo: 1 }` fails validation instead of being
+ * written as SQL.
+ *
+ * Values reuse the same zod rules as `createVaultSchema`.
+ */
+export const vaultPatchSchema = z
+  .object({
+    amount: amountStringSchema,
+    verifier: stellarAddressSchema,
+    successDestination: stellarAddressSchema,
+    failureDestination: stellarAddressSchema,
+  })
+  .partial()
+  .strict()
+
+export type ParsedVaultPatchInput = z.infer<typeof vaultPatchSchema>
+
+/** Collect the unknown body keys a strict patch parse rejected. */
+export function rejectedVaultPatchFields(error: z.ZodError): string[] {
+  const rejected: string[] = []
+  for (const issue of error.issues) {
+    if (issue.code === 'unrecognized_keys') {
+      rejected.push(...issue.keys)
+    }
+  }
+  return rejected.sort()
+}
 
 /**
  * Lazy-check whether a string is a valid Stellar ed25519 public key (G... address).

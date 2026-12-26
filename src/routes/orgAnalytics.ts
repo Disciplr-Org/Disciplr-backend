@@ -13,6 +13,7 @@ import { getOrgReports } from '../services/analyticsReports.js'
 import { resolveS3Config, getExportSignedUrl } from '../services/exportS3.js'
 import { parsePaginationParams } from '../utils/pagination.js'
 import db from '../db/index.js'
+import * as featureFlags from '../services/featureFlags.js'
 
 export const orgAnalyticsRouter = Router()
 
@@ -67,6 +68,32 @@ orgAnalyticsRouter.get(
       res.json(analytics)
     } catch {
       res.status(500).json({ error: 'Failed to generate org analytics' })
+    }
+  },
+)
+
+/**
+ * GET /:orgId/feature-flags
+ *
+ * Returns the organization's effective feature flags as a name -> boolean map.
+ * Any member of the organization (owner, admin, member, viewer) may read them.
+ */
+orgAnalyticsRouter.get(
+  '/:orgId/feature-flags',
+  authenticate,
+  requireOrgAccess('owner', 'admin', 'member', 'viewer'),
+  async (req: Request, res: Response) => {
+    const { orgId } = req.params
+
+    try {
+      const flags = await featureFlags.getAllFlags(orgId)
+      const booleanFlags = Object.fromEntries(
+        Object.entries(flags ?? {}).map(([name, value]) => [name, Boolean(value)]),
+      )
+      res.status(200).json(booleanFlags)
+    } catch (error) {
+      console.error(`Error fetching feature flags for org ${orgId}:`, error)
+      res.status(500).json({ error: 'Failed to fetch feature flags' })
     }
   },
 )

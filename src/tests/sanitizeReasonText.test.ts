@@ -64,7 +64,7 @@ jest.mock('../services/transactionETL', () => ({ TransactionETLService: jest.fn(
 jest.mock('../services/etlWorker', () => ({ resolveETLConfig: jest.fn() }))
 jest.mock('../services/idempotency', () => ({ DbIdempotencyStore: jest.fn() }))
 jest.mock('../security/abuse-monitor', () => ({ getAbuseCategoryCounts: jest.fn() }))
-jest.mock('../services/featureFlags', () => ({ getFlag: jest.fn(), setFlag: jest.fn(), FeatureFlag: {}, isValidFeatureFlag: jest.fn() }))
+jest.mock('../services/featureFlags', () => ({ getFlag: jest.fn(), setFlag: jest.fn(), FeatureFlag: {}, isValidFeatureFlag: jest.fn(), getAllFlags: jest.fn(), clearCache: jest.fn() }))
 
 import { sanitizeReasonText } from '../routes/admin.js'
 

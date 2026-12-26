@@ -108,7 +108,7 @@ bash build-size-check.sh
 
 ### Wasm Size Budget Configuration
 
-To prevent accidental bloat in the smart contract, the `accountability_vault` includes a size budget check (`build-size-check.sh`) integrated into the CI pipeline.
+To prevent accidental bloat in the smart contract, the `accountability_vault` includes a size budget check (`build-size-check.sh`) that you can run locally before pushing.
 The default limit is set to **100,000 bytes** (~100KB).
 
 If you need to update this budget as the contract grows:

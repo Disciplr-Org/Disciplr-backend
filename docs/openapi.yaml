@@ -12,6 +12,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    metricsAuth:
+      type: http
+      scheme: bearer
+      description: Prometheus scrape bearer token (METRICS_TOKEN) or IP allowlist
+        (METRICS_ALLOWLIST)
   schemas:
     PaginationCursor:
       type: object
@@ -116,6 +121,63 @@ components:
         - status
         - createdAt
         - updatedAt
+    DeepHealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+            - error
+          example: ok
+        timestamp:
+          type: string
+          format: date-time
+        uptime:
+          type: number
+        details:
+          type: object
+          additionalProperties: {}
+      required:
+        - status
+        - timestamp
+        - uptime
+        - details
+    SecurityHealthResponse:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        privacy:
+          type: object
+          properties:
+            categoryCounts:
+              type: object
+              additionalProperties:
+                type: number
+          required:
+            - categoryCounts
+        deferredReminders:
+          type: object
+          properties:
+            pendingCount:
+              type:
+                - number
+                - "null"
+            dueCount:
+              type:
+                - number
+                - "null"
+            error:
+              type: string
+          required:
+            - pendingCount
+            - dueCount
+      required:
+        - timestamp
+      additionalProperties: {}
     MilestoneCreateRequest:
       type: object
       properties:
@@ -232,6 +294,18 @@ components:
         $ref: "#/components/schemas/VerificationRequest"
       minItems: 1
       maxItems: 100
+    AnalyticsOverviewResponse:
+      type: object
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          example: ok
+      required:
+        - generatedAt
+        - status
     VerifierProfile:
       type: object
       properties:
@@ -549,6 +623,113 @@ components:
         - status
         - attempts
         - maxAttempts
+    PrivacyExportResponse:
+      type: object
+      properties:
+        creator:
+          type: string
+          description: Creator the export was generated for
+          example: user_123
+        exportDate:
+          type: string
+          format: date-time
+          example: 2026-06-02T10:00:00.000Z
+        truncated:
+          type: boolean
+          description: True when any section hit the per-section row limit
+        data:
+          type: object
+          properties:
+            vaults:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            notifications:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            notificationPreferences:
+              type: object
+              properties:
+                user:
+                  type: object
+                  additionalProperties: {}
+                organizations:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: {}
+              required:
+                - user
+                - organizations
+            memberships:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            invitations:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            apiKeys:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            sessions:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            auditEvents:
+              type: array
+              items:
+                type: object
+                additionalProperties: {}
+            truncated:
+              type: boolean
+            truncatedSections:
+              type: array
+              items:
+                type: string
+              description: Names of the sections that were truncated
+          required:
+            - vaults
+            - notifications
+            - notificationPreferences
+            - memberships
+            - invitations
+            - apiKeys
+            - sessions
+            - auditEvents
+            - truncated
+            - truncatedSections
+      required:
+        - creator
+        - exportDate
+        - truncated
+        - data
+    PrivacyAccountDeletionResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Account data has been deleted.
+        deletedCount:
+          type: integer
+          description: Number of vaults deleted
+          example: 2
+        status:
+          type: string
+          enum:
+            - success
+      required:
+        - message
+        - deletedCount
+        - status
     PagePagination:
       type: object
       properties:
@@ -1766,6 +1947,668 @@ components:
         - p95_latency_ms
         - last_failure_reason
         - breaker_state
+    HorizonCheckpoint:
+      type: object
+      properties:
+        contractAddress:
+          type: string
+          example: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
+        lastLedger:
+          type: integer
+          minimum: 0
+          example: 51234567
+        lastPagingToken:
+          type:
+            - string
+            - "null"
+          example: 220050643850465280-1
+        updatedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - contractAddress
+        - lastLedger
+        - lastPagingToken
+        - updatedAt
+        - createdAt
+    HorizonListenerStatusResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            cursor:
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          example: user_123
+        type:
+          type: string
+          example: vault_failure
+        title:
+          type: string
+        message:
+          type: string
+        data:
+          type:
+            - object
+            - "null"
+          additionalProperties: {}
+        idempotency_key:
+          type:
+            - string
+            - "null"
+        read_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        archived_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - user_id
+        - type
+        - title
+        - message
+        - data
+        - idempotency_key
+        - read_at
+        - archived_at
+        - created_at
+    NotificationListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notification"
+        pagination:
+          type: object
+          properties:
+            limit:
+              type: number
+            cursor:
+              type:
+                - string
+                - "null"
+              description: Cursor supplied with this request, or null for the first page.
+            next_cursor:
+              type: string
+            has_more:
+              type: boolean
+            count:
+              type: number
+          required:
+            - limit
+            - has_more
+            - count
+      required:
+        - data
+        - pagination
+    UserNotificationPreferences:
+      type: object
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          description: Null when nothing is stored for the user and defaults are returned.
+        user_id:
+          type: string
+          example: user_123
+        timezone:
+          type: string
+          description: IANA timezone identifier
+          example: UTC
+        quiet_hours_enabled:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          description: Local time. Defaults use HH:MM; stored values may include seconds
+            (HH:MM:SS).
+          example: 22:00
+        quiet_hours_end:
+          type: string
+          description: Local time. Defaults use HH:MM; stored values may include seconds
+            (HH:MM:SS).
+          example: 22:00
+        created_at:
+          type: string
+          description: Timestamp string; not guaranteed to be ISO 8601.
+        updated_at:
+          type: string
+          description: Timestamp string; not guaranteed to be ISO 8601.
+      required:
+        - id
+        - user_id
+        - timezone
+        - quiet_hours_enabled
+        - quiet_hours_start
+        - quiet_hours_end
+        - created_at
+        - updated_at
+    UpdateUserNotificationPreferences:
+      type: object
+      properties:
+        timezone:
+          type: string
+          description: IANA timezone identifier
+          example: America/New_York
+        quiet_hours_enabled:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          pattern: ^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$
+          description: 24-hour local time in HH:MM format
+          example: 22:00
+        quiet_hours_end:
+          type: string
+          pattern: ^([0-1]?[0-9]|2[0-3]):([0-5][0-9])$
+          description: 24-hour local time in HH:MM format
+          example: 22:00
+    OrgNotificationPreferences:
+      type: object
+      properties:
+        organizationId:
+          type: string
+          example: org_123
+        categories:
+          type: object
+          properties:
+            vault_failure:
+              type: boolean
+            milestone_reminder:
+              type: boolean
+            milestone_reminder_deferred:
+              type: boolean
+            milestone_reminder_processed:
+              type: boolean
+            milestone_digest:
+              type: boolean
+            saved_search_match:
+              type: boolean
+        channels:
+          type: object
+          properties:
+            email:
+              type: boolean
+      required:
+        - organizationId
+        - categories
+        - channels
+    UpdateOrgNotificationPreferences:
+      type: object
+      properties:
+        categories:
+          type: object
+          properties:
+            vault_failure:
+              type: boolean
+            milestone_reminder:
+              type: boolean
+            milestone_reminder_deferred:
+              type: boolean
+            milestone_reminder_processed:
+              type: boolean
+            milestone_digest:
+              type: boolean
+            saved_search_match:
+              type: boolean
+          additionalProperties: false
+        channels:
+          type: object
+          properties:
+            email:
+              type: boolean
+          additionalProperties: false
+              type: object
+              properties:
+                effectiveLedger:
+                  type:
+                    - integer
+                    - "null"
+                  minimum: 0
+                checkpoints:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/HorizonCheckpoint"
+              required:
+                - effectiveLedger
+                - checkpoints
+            lastProcessedLedger:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            latestProcessedLedger:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            lag:
+              type:
+                - number
+                - "null"
+            heartbeatAgeMs:
+              type:
+                - integer
+                - "null"
+              minimum: 0
+            lastProcessedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            listenerStateUpdatedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            lastError:
+              type:
+                - object
+                - "null"
+              properties:
+                eventId:
+                  type: string
+                message:
+                  type: string
+                retryCount:
+                  type: integer
+                  minimum: 0
+                failedAt:
+                  type:
+                    - string
+                    - "null"
+                  format: date-time
+              required:
+                - eventId
+                - message
+                - retryCount
+                - failedAt
+          required:
+            - cursor
+            - lastProcessedLedger
+            - latestProcessedLedger
+            - lag
+            - heartbeatAgeMs
+            - lastProcessedAt
+            - listenerStateUpdatedAt
+            - lastError
+      required:
+        - data
+    HorizonResetCursorRequest:
+      type: object
+      properties:
+        contractAddress:
+          type: string
+          description: Target Horizon contract address. Required when multiple or no
+            contracts are configured.
+        ledger:
+          type: integer
+          minimum: 0
+          description: Non-negative safe integer ledger sequence to reset the cursor to
+          example: 51234500
+        pagingToken:
+          type:
+            - string
+            - "null"
+          maxLength: 256
+          description: Optional non-empty paging token up to 256 characters, or null to
+            clear
+        force:
+          type: boolean
+          default: false
+          description: Must be true to move the cursor behind already-processed events
+        reason:
+          type: string
+          description: Operator reason recorded in the audit log (sanitized for PII/secrets)
+      required:
+        - ledger
+    HorizonResetCursorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Horizon listener cursor reset
+        checkpoint:
+          allOf:
+            - $ref: "#/components/schemas/HorizonCheckpoint"
+            - type:
+                - object
+                - "null"
+        previousCheckpoint:
+          allOf:
+            - $ref: "#/components/schemas/HorizonCheckpoint"
+            - type:
+                - object
+                - "null"
+        latestProcessedLedger:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        forced:
+          type: boolean
+        auditLogId:
+          type: string
+      required:
+        - message
+        - checkpoint
+        - previousCheckpoint
+        - latestProcessedLedger
+        - forced
+        - auditLogId
+    DriftedVault:
+      type: object
+      properties:
+        vaultId:
+          type: string
+        driftedFields:
+          type: array
+          items:
+            type: string
+        persisted:
+          type: object
+          properties:
+            status:
+              type: string
+            amount:
+              type: string
+            verifier:
+              type: string
+          required:
+            - status
+            - amount
+            - verifier
+        onChain:
+          type: object
+          properties:
+            status:
+              type: string
+            amount:
+              type: string
+            verifier:
+              type: string
+          required:
+            - status
+            - amount
+            - verifier
+      required:
+        - vaultId
+        - driftedFields
+        - persisted
+        - onChain
+    TransactionEtlDriftReport:
+      type: object
+      properties:
+        totalVaults:
+          type: integer
+          minimum: 0
+        checked:
+          type: integer
+          minimum: 0
+        driftDetected:
+          type: integer
+          minimum: 0
+        missingOnChain:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+        driftedVaults:
+          type: array
+          items:
+            $ref: "#/components/schemas/DriftedVault"
+      required:
+        - totalVaults
+        - checked
+        - driftDetected
+        - missingOnChain
+        - errors
+        - driftedVaults
+    VaultAutoRepairResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+          example: Vault auto-repaired successfully
+        repairedFields:
+          type: array
+          items:
+            type: string
+      required:
+        - success
+        - message
+    SlowQueryEntry:
+      type: object
+      properties:
+        fingerprint:
+          type: string
+          description: Normalized SQL fingerprint with literals replaced by placeholders
+        durationMs:
+          type: number
+          minimum: 0
+        capturedAt:
+          type: string
+          format: date-time
+      required:
+        - fingerprint
+        - durationMs
+        - capturedAt
+    SlowQueriesResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            count:
+              type: integer
+              minimum: 0
+            thresholdMs:
+              type: integer
+              minimum: 0
+            bufferSize:
+              type: integer
+              exclusiveMinimum: 0
+            entries:
+              type: array
+              items:
+                $ref: "#/components/schemas/SlowQueryEntry"
+          required:
+            - count
+            - thresholdMs
+            - bufferSize
+            - entries
+      required:
+        - data
+    AbuseCategoryCountsResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            brute-force:
+              type: integer
+              minimum: 0
+            enumeration:
+              type: integer
+              minimum: 0
+            payload-anomaly:
+              type: integer
+              minimum: 0
+            rate-limit-trip:
+              type: integer
+              minimum: 0
+          required:
+            - brute-force
+            - enumeration
+            - payload-anomaly
+            - rate-limit-trip
+      required:
+        - data
+    EmbeddingVersionCount:
+      type: object
+      properties:
+        modelVersion:
+          type: string
+          example: deterministic-v1
+        count:
+          type: integer
+          minimum: 0
+        isCurrent:
+          type: boolean
+      required:
+        - modelVersion
+        - count
+        - isCurrent
+    EmbeddingDriftReport:
+      type: object
+      properties:
+        currentModelVersion:
+          type: string
+          example: deterministic-v1
+        totalEmbeddings:
+          type: integer
+          minimum: 0
+        staleCount:
+          type: integer
+          minimum: 0
+        currentCount:
+          type: integer
+          minimum: 0
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/EmbeddingVersionCount"
+      required:
+        - currentModelVersion
+        - totalEmbeddings
+        - staleCount
+        - currentCount
+        - versions
+    EmbeddingReembedRequest:
+      type: object
+      properties:
+        reset_cursor:
+          type: boolean
+          default: false
+          description: When true, resets the backfill cursor before starting the re-embed
+            run
+        max_batches:
+          type: integer
+          exclusiveMinimum: 0
+          description: Maximum number of batches to process in this invocation
+    EmbeddingReembedResponse:
+      type: object
+      properties:
+        batches:
+          type: integer
+          minimum: 0
+        processed:
+          type: integer
+          minimum: 0
+        reindexed:
+          type: integer
+          minimum: 0
+        skippedUpToDate:
+          type: integer
+          minimum: 0
+        cursor:
+          type:
+            - string
+            - "null"
+        done:
+          type: boolean
+        paused:
+          type: boolean
+      required:
+        - batches
+        - processed
+        - reindexed
+        - skippedUpToDate
+        - cursor
+        - done
+    BackfillProgressSnapshot:
+      type: object
+      properties:
+        jobName:
+          type: string
+          example: milestone-evidence-embedding-reindex
+        cursor:
+          type:
+            - string
+            - "null"
+        processed:
+          type: integer
+          minimum: 0
+        paused:
+          type: boolean
+        etaMs:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - jobName
+        - cursor
+        - processed
+        - paused
+        - etaMs
+        - updatedAt
+    BackfillListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackfillProgressSnapshot"
+      required:
+        - data
+    BackfillStateChangeResponse:
+      type: object
+      properties:
+        paused:
+          type: boolean
+        jobName:
+          type: string
+      required:
+        - paused
+        - jobName
+    VaultAutoRepairRequest:
+      type: object
+      properties:
+        stepUpSessionId:
+          type: string
+          description: Optional step-up session ID if not provided in X-Step-Up-Session-Id
+            header
+    BackfillPauseRequest:
+      type: object
+      properties: {}
+    BackfillResumeRequest:
+      type: object
+      properties: {}
   parameters: {}
 paths:
   /api/health:
@@ -1797,6 +2640,80 @@ paths:
                   - timestamp
                   - uptime
                   - service
+  /api/health/deep:
+    get:
+      summary: Deep API health check
+      description: Checks database, migrations, job system, Horizon listener,
+        schedulers, and Soroban RPC pool.
+      tags:
+        - Health
+      responses:
+        "200":
+          description: "All components healthy (status: ok)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+        "207":
+          description: "One or more components degraded (status: degraded)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+        "503":
+          description: "One or more critical components down (status: error)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeepHealthResponse"
+  /api/health/security:
+    get:
+      summary: Get security and abuse-detection telemetry (admin only)
+      tags:
+        - Health
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Security telemetry snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityHealthResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/metrics:
+    get:
+      summary: Prometheus metrics scrape endpoint
+      description: Returns Prometheus text exposition format. Authenticated via
+        metricsAuth (METRICS_TOKEN bearer token or METRICS_ALLOWLIST IP).
+      tags:
+        - Health
+      security:
+        - metricsAuth: []
+      responses:
+        "200":
+          description: Prometheus metrics in text/plain exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          description: "Unauthorized: invalid/missing metrics token or IP not allowlisted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/auth/register:
     post:
       summary: Register a new user
@@ -2066,14 +2983,24 @@ paths:
                   minLength: 16
                   maxLength: 1024
                   pattern: ^[A-Za-z0-9_-]+$
-                publicKey:
+                clientDataJSON:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                authenticatorData:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+                signature:
                   type: string
                   minLength: 1
                   maxLength: 8192
               required:
                 - nonce
                 - credentialId
-                - publicKey
+                - clientDataJSON
+                - authenticatorData
+                - signature
       responses:
         "200":
           description: Assertion accepted
@@ -3994,6 +4921,26 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/analytics/overview:
+    get:
+      summary: Get analytics overview
+      tags:
+        - Analytics
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Analytics overview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsOverviewResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs/metrics:
     get:
       summary: Get queue metrics
@@ -4085,6 +5032,162 @@ paths:
           description: Job replayed
         "404":
           description: Job not found
+  /api/jobs/depth:
+    get:
+      summary: Get queue depth report (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            description: Optional positive integer stale lease threshold in ms
+          required: false
+          description: Optional positive integer stale lease threshold in ms
+          name: staleLeaseMs
+          in: query
+      responses:
+        "200":
+          description: Queue depth report grouped by job type and state
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+        "400":
+          description: Invalid staleLeaseMs parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/jobs/sweep:
+    post:
+      summary: Sweep stale job leases (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            description: Optional positive integer stale lease threshold in ms
+          required: false
+          description: Optional positive integer stale lease threshold in ms
+          name: staleLeaseMs
+          in: query
+      responses:
+        "200":
+          description: Stale lease sweep result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staleLeaseMs:
+                    type: number
+                  reclaimed:
+                    type: array
+                    items: {}
+                  deadLettered:
+                    type: array
+                    items: {}
+                required:
+                  - staleLeaseMs
+                  - reclaimed
+                  - deadLettered
+                additionalProperties: {}
+        "400":
+          description: Invalid staleLeaseMs parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/jobs/{id}/retry:
+    post:
+      summary: Retry a failed job (admin only)
+      tags:
+        - Jobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+          required: false
+          name: force
+          in: query
+      responses:
+        "202":
+          description: Job queued for retry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  retried:
+                    type: boolean
+                  job:
+                    type: object
+                    additionalProperties: {}
+                required:
+                  - retried
+                  - job
+        "400":
+          description: Unable to retry job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Forbidden (admin role required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs/health:
     get:
       summary: Get queue health status
@@ -5480,6 +6583,122 @@ paths:
           description: Invalid or expired download token
         "404":
           description: Export not ready or not found
+  /api/privacy/export:
+    get:
+      summary: Export all personal data held for a creator
+      tags:
+        - Privacy
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Creator (user) ID. Must be the authenticated user unless the caller
+              is an admin.
+            example: user_123
+          required: true
+          description: Creator (user) ID. Must be the authenticated user unless the caller
+            is an admin.
+          name: creator
+          in: query
+      responses:
+        "200":
+          description: Personal data export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyExportResponse"
+        "400":
+          description: "Missing required query parameter: creator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Creator not found. Non-owners receive the same response as for
+            non-existent data, to resist enumeration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Rate limit exceeded
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/privacy/account:
+    delete:
+      summary: Erase account data for a creator
+      tags:
+        - Privacy
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            description: Creator (user) ID. Must be the authenticated user unless the caller
+              is an admin.
+            example: user_123
+          required: true
+          description: Creator (user) ID. Must be the authenticated user unless the caller
+            is an admin.
+          name: creator
+          in: query
+      responses:
+        "200":
+          description: Account data deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyAccountDeletionResponse"
+        "400":
+          description: "Missing required query parameter: creator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Creator not found. Non-owners receive the same response as for
+            non-existent data, to resist enumeration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Rate limit exceeded
+        "500":
+          description: Unexpected server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/admin/db/metrics:
     get:
       summary: Get database pool metrics
@@ -10543,6 +11762,1426 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/horizon/listener:
+    get:
+      operationId: adminGetHorizonListenerStatus
+      summary: Get Horizon listener status (admin only)
+      description: Admin-only. Returns Horizon listener checkpoints, effective cursor
+        ledger, latest processed ledger, lag, heartbeat age, and most recent
+        failed event.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Horizon listener status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HorizonListenerStatusResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/horizon/listener/reset-cursor:
+    post:
+      operationId: adminResetHorizonListenerCursor
+      summary: Reset Horizon listener cursor (admin only, confirmation token required)
+      description: Admin-only destructive operation protected by a confirmation token
+        (`horizon.cursor.reset` via `X-Confirmation-Token`). Resets the
+        resumable checkpoint cursor for a Horizon contract and writes an audit
+        log entry (`horizon.listener.cursor_reset`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Confirmation-Token
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Short-lived confirmation token prepared for action
+            `horizon.cursor.reset`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HorizonResetCursorRequest"
+      responses:
+        "200":
+          description: Horizon listener cursor reset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HorizonResetCursorResponse"
+        "400":
+          description: Invalid ledger, pagingToken, force flag, or missing contractAddress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Refusing to move cursor behind already-processed events without
+            force=true
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  latestProcessedLedger:
+                    type: integer
+                    minimum: 0
+                  requestedLedger:
+                    type: integer
+                    minimum: 0
+                required:
+                  - error
+                  - latestProcessedLedger
+                  - requestedLedger
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/transaction-etl/drift-report:
+    get:
+      operationId: adminGetTransactionEtlDriftReport
+      summary: Generate transaction ETL vault drift report (admin only)
+      description: Admin-only. Reconciles persisted vaults against on-chain Soroban
+        state in batches and reports any drifted or missing vaults.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: batchSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+          description: Number of vaults to reconcile per batch (defaults to 50).
+      responses:
+        "200":
+          description: Vault state drift report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionEtlDriftReport"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/vaults/{id}/auto-repair:
+    post:
+      operationId: adminAutoRepairVault
+      summary: Auto-repair a drifted vault from on-chain state (admin only, step-up
+        required)
+      description: Admin-only destructive operation protected by step-up
+        authentication (`X-Step-Up-Session-Id`). Reconciles a single vault
+        against on-chain Soroban state, updates drifted persisted fields, and
+        writes an audit log entry (`admin.vault.auto_repair`) when fields are
+        repaired. Accepts no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Vault ID to auto-repair.
+        - name: X-Step-Up-Session-Id
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Step-up session ID from POST /api/auth/webauthn/assert (may also be
+            supplied as `stepUpSessionId` in the JSON body).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultAutoRepairRequest"
+      responses:
+        "200":
+          description: Vault auto-repaired or no drift detected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultAutoRepairResponse"
+        "400":
+          description: Soroban not configured, vault not found, or vault missing on-chain
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Cannot auto-repair a vault in manual admin dispute/hold state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/db/slow-queries:
+    get:
+      operationId: adminGetDbSlowQueries
+      summary: Get buffered slow SQL query samples (admin only)
+      description: Admin-only. Returns the ring-buffered slow-query samples ordered
+        oldest to newest. Contains normalized SQL fingerprints only, with no raw
+        parameters.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Buffered slow-query samples
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlowQueriesResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/abuse/category-counts:
+    get:
+      operationId: adminGetAbuseCategoryCounts
+      summary: Get per-category abuse event counts (admin only)
+      description: Admin-only. Returns in-memory abuse event counts keyed by category
+        (`brute-force`, `enumeration`, `payload-anomaly`, `rate-limit-trip`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Per-category abuse counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AbuseCategoryCountsResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/embeddings/drift:
+    get:
+      operationId: adminGetEmbeddingDrift
+      summary: Get embedding model version drift report (admin only)
+      description: Admin-only. Returns a breakdown of stored milestone embeddings
+        grouped by `model_version` versus the active model version, and writes
+        an audit log entry (`admin.embeddings.drift.read`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Embedding drift report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingDriftReport"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/embeddings/reembed:
+    post:
+      operationId: adminTriggerEmbeddingReembed
+      summary: Trigger incremental milestone embedding re-embed (admin only,
+        confirmation token required)
+      description: Admin-only destructive operation protected by a confirmation token
+        (`embeddings.force_resync` via `X-Confirmation-Token`). Runs resumable
+        re-embed batches for stale milestone embeddings and writes an audit log
+        entry (`admin.embeddings.reembed.triggered`).
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Confirmation-Token
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Short-lived confirmation token prepared for action
+            `embeddings.force_resync`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmbeddingReembedRequest"
+      responses:
+        "202":
+          description: Re-embed batches executed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingReembedResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills:
+    get:
+      operationId: adminListBackfills
+      summary: List backfill jobs and progress (admin only)
+      description: Admin-only. Lists all known backfill jobs with their persisted
+        cursor, processed count, paused state, and estimated time remaining.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Backfill job progress list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillListResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills/{name}/pause:
+    post:
+      operationId: adminPauseBackfill
+      summary: Pause a backfill job (admin only)
+      description: Admin-only destructive/operational action. Pauses a running
+        backfill job while preserving its cursor and writes an audit log entry
+        (`backfill.pause`). Takes no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Backfill job name (e.g. `milestone-evidence-embedding-reindex`).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackfillPauseRequest"
+      responses:
+        "200":
+          description: Backfill job paused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillStateChangeResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/admin/backfills/{name}/resume:
+    post:
+      operationId: adminResumeBackfill
+      summary: Resume a paused backfill job (admin only)
+      description: Admin-only destructive/operational action. Resumes a paused
+        backfill job from its saved cursor and writes an audit log entry
+        (`backfill.resume`). Takes no request body.
+      tags:
+        - Admin Operations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Backfill job name (e.g. `milestone-evidence-embedding-reindex`).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackfillResumeRequest"
+      responses:
+        "200":
+          description: Backfill job resumed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillStateChangeResponse"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Admin role required
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/notifications:
+    get:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: listNotificationsLegacy
+      summary: List the authenticated user’s notifications
+      description: Returns non-archived notifications, newest first, using cursor
+        pagination. The `status` and `includeArchived` filters are currently
+        rejected with 400 by the query parser.
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+            description: "`next_cursor` from the previous page"
+          required: false
+          description: "`next_cursor` from the previous page"
+          name: cursor
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+            description: Page size. Values above 100 are clamped to 100.
+          required: false
+          description: Page size. Values above 100 are clamped to 100.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Page of notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationListResponse"
+        "400":
+          description: Invalid cursor or query parameters
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/notifications:
+    get:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: listNotifications
+      summary: List the authenticated user’s notifications
+      description: Returns non-archived notifications, newest first, using cursor
+        pagination. The `status` and `includeArchived` filters are currently
+        rejected with 400 by the query parser.
+      parameters:
+        - schema:
+            type: string
+            description: "`next_cursor` from the previous page"
+          required: false
+          description: "`next_cursor` from the previous page"
+          name: cursor
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+            description: Page size. Values above 100 are clamped to 100.
+          required: false
+          description: Page size. Values above 100 are clamped to 100.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Page of notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationListResponse"
+        "400":
+          description: Invalid cursor or query parameters
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/notifications/{id}/read:
+    patch:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markNotificationReadLegacy
+      summary: Mark a notification as read
+      deprecated: true
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Updated notification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "404":
+          description: Notification not found or not owned by the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/notifications/{id}/read:
+    patch:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markNotificationRead
+      summary: Mark a notification as read
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Updated notification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "404":
+          description: Notification not found or not owned by the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/notifications/read-all:
+    post:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markAllNotificationsReadLegacy
+      summary: Mark all of the authenticated user’s notifications as read
+      deprecated: true
+      responses:
+        "200":
+          description: Number of notifications updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+                required:
+                  - updated
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/notifications/read-all:
+    post:
+      tags:
+        - Notifications
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: markAllNotificationsRead
+      summary: Mark all of the authenticated user’s notifications as read
+      responses:
+        "200":
+          description: Number of notifications updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+                required:
+                  - updated
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/users/me/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getUserNotificationPreferencesLegacy
+      summary: Get the authenticated user’s notification preferences
+      description: Returns default preferences when none are stored.
+      deprecated: true
+      responses:
+        "200":
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateUserNotificationPreferencesLegacy
+      summary: Update the authenticated user’s notification preferences
+      description: Creates or updates preferences. Omitted fields keep their current
+        or default value.
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserNotificationPreferences"
+      responses:
+        "200":
+          description: Updated notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "400":
+          description: Invalid timezone, flag, or quiet-hours time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    delete:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: resetUserNotificationPreferencesLegacy
+      summary: Reset the authenticated user’s notification preferences
+      description: Deletes stored preferences and returns the defaults.
+      deprecated: true
+      responses:
+        "200":
+          description: Default notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/v1/users/me/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getUserNotificationPreferences
+      summary: Get the authenticated user’s notification preferences
+      description: Returns default preferences when none are stored.
+      responses:
+        "200":
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateUserNotificationPreferences
+      summary: Update the authenticated user’s notification preferences
+      description: Creates or updates preferences. Omitted fields keep their current
+        or default value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserNotificationPreferences"
+      responses:
+        "200":
+          description: Updated notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "400":
+          description: Invalid timezone, flag, or quiet-hours time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+    delete:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: resetUserNotificationPreferences
+      summary: Reset the authenticated user’s notification preferences
+      description: Deletes stored preferences and returns the defaults.
+      responses:
+        "200":
+          description: Default notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+  /api/orgs/{orgId}/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getOrgNotificationPreferencesLegacy
+      summary: Get an organization’s notification preferences
+      description: "Available to any organization member. Note: the router is
+        currently mounted only under `/api/users/me/notification-preferences`,
+        so this operation is not yet reachable at the documented organization
+        path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      deprecated: true
+      responses:
+        "200":
+          description: Resolved organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateOrgNotificationPreferencesLegacy
+      summary: Update an organization’s notification preferences
+      description: "Requires the owner or admin role. Note: the router is currently
+        mounted only under `/api/users/me/notification-preferences`, so this
+        operation is not yet reachable at the documented organization path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrgNotificationPreferences"
+      responses:
+        "200":
+          description: Updated organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "400":
+          description: Invalid body, or unknown category or channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Requires the organization owner or admin role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/orgs/{orgId}/notification-preferences:
+    get:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: getOrgNotificationPreferences
+      summary: Get an organization’s notification preferences
+      description: "Available to any organization member. Note: the router is
+        currently mounted only under `/api/users/me/notification-preferences`,
+        so this operation is not yet reachable at the documented organization
+        path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      responses:
+        "200":
+          description: Resolved organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Not a member of this organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Notifications
+        - Notification Preferences
+      security:
+        - bearerAuth: []
+      servers:
+        - url: /
+      operationId: updateOrgNotificationPreferences
+      summary: Update an organization’s notification preferences
+      description: "Requires the owner or admin role. Note: the router is currently
+        mounted only under `/api/users/me/notification-preferences`, so this
+        operation is not yet reachable at the documented organization path."
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: org_123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrgNotificationPreferences"
+      responses:
+        "200":
+          description: Updated organization preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgNotificationPreferences"
+        "400":
+          description: Invalid body, or unknown category or channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, or expired bearer token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - type: object
+                    properties:
+                      error:
+                        type: string
+                    required:
+                      - error
+        "403":
+          description: Requires the organization owner or admin role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Organization not found
           content:
             application/json:
               schema:

@@ -120,7 +120,7 @@ export const cleanupExpiredSessions = async (
   let total = 0
   let lastId: string | undefined
 
-  // eslint-disable-next-line no-constant-condition
+   
   while (true) {
     const query = knex('sessions')
       .select('id')

@@ -105,20 +105,31 @@ export function withCorrelationId(
 }
 
 /**
+ * Allowed inbound correlation ID format: 1–128 URL-safe characters.
+ * Rejects CR/LF and other control characters so a client cannot inject
+ * forged lines into logs or response headers.
+ */
+export const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
+
+/**
  * Extract or generate a correlation ID from request headers.
  *
  * Header priority: x-correlation-id > x-request-id.
- * Falls back to randomUUID() (crypto-grade, collision-resistant) when neither
- * header is present. Math.random() was previously used here but is not
- * collision-resistant and can produce duplicate IDs under high concurrency
- * within the same millisecond. .substr() was also deprecated.
+ * An inbound value is accepted only when it matches CORRELATION_ID_PATTERN;
+ * otherwise it is ignored. Falls back to randomUUID() (crypto-grade,
+ * collision-resistant) when no valid header is present.
  */
 export function getOrGenerateCorrelationId(
   req: any,
 ): string {
-  return (
-    req.headers['x-correlation-id'] ||
-    req.headers['x-request-id'] ||
-    randomUUID()
-  )
+  const headers = req?.headers ?? {}
+  const candidates = [headers['x-correlation-id'], headers['x-request-id']]
+
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && CORRELATION_ID_PATTERN.test(candidate)) {
+      return candidate
+    }
+  }
+
+  return randomUUID()
 }

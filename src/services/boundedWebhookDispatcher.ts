@@ -325,7 +325,7 @@ export class BoundedWebhookDispatcher {
           'x-disciplr-signature': signature,
           'x-disciplr-event': payload.eventType,
           'x-disciplr-event-id': payload.eventId,
-          'x-disciplr-delivery-timestamp': payload.timestamp,
+          'x-disciplr-delivery-timestamp': payload.occurredAt ?? payload.timestamp!,
         },
         body,
         timeoutMs,

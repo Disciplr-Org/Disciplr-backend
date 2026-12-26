@@ -1,5 +1,6 @@
 import { allMilestonesVerified } from './milestones.js'
 import { type Knex } from 'knex';
+import { appendVaultOutboxEvent } from './outboxRelay.js';
 import { UserRole } from '../types/user.js';
 import { getEnv } from '../config/index.js'
 import { toUTCDate } from '../utils/timestamps.js'
@@ -29,6 +30,7 @@ export interface Vault {
 export interface TransitionResult {
   success: boolean;
   error?: string;
+  createdAt?: string;
 }
 
 // The deployed API and this module share one transition table; re-exporting the
@@ -191,6 +193,14 @@ export const transitionVaultStatus = async (
     .where({ id: vaultId })
     .update({ status: targetStatus, updated_at: new Date() })
 
+  if (targetStatus === 'completed') {
+    await appendVaultOutboxEvent(trx, {
+      eventType: 'vault.completed',
+      organizationId: vault.organization_id,
+      data: { vaultId },
+    })
+  }
+
   return { success: true }
 };
 
@@ -229,7 +239,7 @@ export const disputeVault = (
     return { success: false, error: `Cannot dispute vault in status '${vault.status}'` };
   }
   vault.status = 'disputed';
-  return { success: true };
+  return { success: true, createdAt: vault.createdAt };
 };
 
 type DisputeResolution = 'active' | 'completed' | 'failed';
@@ -260,5 +270,5 @@ export const resolveDispute = (
     return { success: false, error: `Invalid dispute resolution target: '${target}'` };
   }
   vault.status = target;
-  return { success: true };
+  return { success: true, createdAt: vault.createdAt };
 };

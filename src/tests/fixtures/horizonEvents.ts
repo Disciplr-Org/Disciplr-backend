@@ -132,6 +132,20 @@ export const mockMilestonePendingReviewEvent: ParsedEvent = {
   }
 }
 
+// Mock Deadline Extended Event (contract `extend_deadline`)
+export const mockDeadlineExtendedEvent: ParsedEvent = {
+  eventId: 'klm234nop567:0',
+  transactionHash: 'klm234nop567',
+  eventIndex: 0,
+  ledgerNumber: 12353,
+  eventType: 'deadline_extended',
+  payload: {
+    vaultId: '550e8400-e29b-41d4-a716-446655440000',
+    oldEndTimestamp: new Date('2026-02-01T00:00:00.000Z'),
+    newEndTimestamp: new Date('2026-03-01T00:00:00.000Z')
+  }
+}
+
 // Collection of all mock events for easy iteration in tests
 export const allMockEvents: ParsedEvent[] = [
   mockVaultCreatedEvent,
@@ -141,7 +155,8 @@ export const allMockEvents: ParsedEvent[] = [
   mockMilestoneCreatedEvent,
   mockMilestoneValidatedEvent,
   mockMilestoneRejectedEvent,
-  mockMilestonePendingReviewEvent
+  mockMilestonePendingReviewEvent,
+  mockDeadlineExtendedEvent
 ]
 
 export function encodeMockHorizonPayload(payload: Record<string, unknown>): string {
@@ -193,6 +208,18 @@ export function createMockMilestoneCreatedEvent(overrides: Partial<ParsedEvent> 
     ...overrides,
     payload: {
       ...mockMilestoneCreatedEvent.payload,
+      ...(overrides.payload || {})
+    }
+  }
+}
+
+// Helper function to create a custom deadline extended event
+export function createMockDeadlineExtendedEvent(overrides: Partial<ParsedEvent> = {}): ParsedEvent {
+  return {
+    ...mockDeadlineExtendedEvent,
+    ...overrides,
+    payload: {
+      ...mockDeadlineExtendedEvent.payload,
       ...(overrides.payload || {})
     }
   }

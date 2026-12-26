@@ -30,6 +30,22 @@ jest.unstable_mockModule('../services/vaultStore.js', () => ({
   getVaultById: mockGetVaultById,
 }))
 
+jest.unstable_mockModule('../services/orgAnalytics.js', () => ({
+  getOrgAnalytics: jest.fn<any>().mockResolvedValue({
+    orgId: 'org-1',
+    analytics: {
+      totalCapital: '1000',
+      successRate: 0.85,
+      activeVaults: 10,
+      completedVaults: 0,
+      failedVaults: 0,
+    },
+    teamPerformance: [],
+    generatedAt: new Date().toISOString(),
+  }),
+  listOrgVaultsForRiskAnalytics: jest.fn<any>().mockResolvedValue([]),
+}))
+
 jest.unstable_mockModule('../services/analytics.service.js', () => ({
   getAnalyticsByPeriod: jest.fn<any>().mockResolvedValue({
     totalVaults: 10,

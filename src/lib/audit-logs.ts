@@ -1,5 +1,6 @@
 import { db } from '../db/knex.js'
 import type { Knex } from 'knex'
+import type { PoolClient } from 'pg'
 import { createHash, randomUUID } from 'crypto'
 import { redact } from '../middleware/privacy-logger.js'
 
@@ -147,7 +148,7 @@ export const lookupPreviousAuditLogHash = async (
 
 export const createAuditLog = async (
   entry: Omit<AuditLog, 'id' | 'created_at'> & { organization_id?: string },
-  trx?: Knex.Transaction,
+  trx?: Knex.Transaction | PoolClient,
 ): Promise<AuditLog> => {
   if (auditLogWriterOverride) {
     return auditLogWriterOverride(entry)
@@ -214,8 +215,57 @@ export const createAuditLog = async (
     return insertedLog
   }
 
+  const writeAuditLogWithPgClient = async (client: PoolClient): Promise<AuditLog> => {
+    const organizationId = auditLog.organization_id || null
+    const lockKey = organizationId === null
+      ? 'audit_logs:organization:null'
+      : `audit_logs:organization:${organizationId}`
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey])
+
+    const previousResult = organizationId === null
+      ? await client.query<{ row_hash: string; chain_seq: string }>(
+          'SELECT row_hash, chain_seq FROM audit_logs WHERE organization_id IS NULL ORDER BY chain_seq DESC, id DESC LIMIT 1',
+        )
+      : await client.query<{ row_hash: string; chain_seq: string }>(
+          'SELECT row_hash, chain_seq FROM audit_logs WHERE organization_id = $1 ORDER BY chain_seq DESC, id DESC LIMIT 1',
+          [organizationId],
+        )
+    const previous = previousResult.rows[0]
+    const prevHash = previous?.row_hash ?? AUDIT_LOG_GENESIS_HASH
+    const chainSeq = previous ? BigInt(previous.chain_seq) + 1n : 1n
+    const rowHash = computeAuditLogHash(auditLog, prevHash)
+
+    const insertPayload: Record<string, unknown> = {
+      id: auditLog.id,
+      actor_user_id: auditLog.actor_user_id,
+      action: auditLog.action,
+      target_type: auditLog.target_type,
+      target_id: auditLog.target_id,
+      metadata: auditLog.metadata,
+      created_at: auditLog.created_at,
+      chain_seq: chainSeq.toString(),
+      prev_hash: prevHash,
+      row_hash: rowHash,
+    }
+    if (typeof auditLog.organization_id !== 'undefined') {
+      insertPayload.organization_id = auditLog.organization_id
+    }
+
+    const columns = Object.keys(insertPayload)
+    const values = Object.values(insertPayload)
+    const placeholders = values.map((_, index) => String.fromCharCode(36) + (index + 1)).join(', ')
+    const inserted = await client.query<AuditLog>(
+      `INSERT INTO audit_logs (${columns.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+      values,
+    )
+    return inserted.rows[0]
+  }
+
   if (trx) {
-    return writeAuditLog(trx)
+    if (typeof trx === 'function') {
+      return writeAuditLog(trx as Knex.Transaction)
+    }
+    return writeAuditLogWithPgClient(trx as PoolClient)
   }
 
   return await db.transaction(writeAuditLog)

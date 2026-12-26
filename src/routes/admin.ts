@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express'
+import { z } from 'zod'
 import { requireAdmin } from '../middleware/rbac.js'
 import { queryParser } from '../middleware/queryParser.js'
 import { authenticate } from '../middleware/auth.js'
@@ -36,6 +37,8 @@ import { MilestoneRepository } from '../repositories/milestoneRepository.js'
 import { BackfillCursorStore } from '../services/backfillCursorStore.js'
 import { TransactionETLService } from '../services/transactionETL.js'
 import { resolveETLConfig } from '../services/etlWorker.js'
+import { formatValidationError } from '../lib/validation.js'
+import * as featureFlags from '../services/featureFlags.js'
 
 export const adminRouter = Router()
 
@@ -1104,6 +1107,109 @@ adminRouter.post('/embeddings/reembed', requireConfirmationToken('embeddings.for
   } catch (error) {
     console.error('Error triggering embedding re-embed:', error)
     res.status(500).json({ error: 'Failed to trigger re-embed' })
+  }
+})
+
+// ── Feature flags ─────────────────────────────────────────────────────────────
+
+const featureFlagRuleSchema = z.object({
+  attribute: z.string().min(1),
+  operator: z.enum(['eq', 'neq', 'in', 'not_in']).optional(),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
+  values: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+  enabled: z.boolean().optional(),
+})
+
+const updateFeatureFlagBodySchema = z.object({
+  enabled: z.boolean(),
+  rollout_percentage: z.number().min(0).max(100).nullable().optional(),
+  rules: z.array(featureFlagRuleSchema).nullable().optional(),
+})
+
+const toBooleanFlagMap = (flags: Record<string, unknown>): Record<string, boolean> =>
+  Object.fromEntries(Object.entries(flags).map(([name, value]) => [name, Boolean(value)]))
+
+/**
+ * GET /api/admin/feature-flags
+ * Returns all effective feature flags, optionally including an org's overrides.
+ */
+adminRouter.get('/feature-flags', async (req: Request, res: Response) => {
+  try {
+    const orgId = getStringQuery(req.query.orgId) ?? null
+    const flags = await featureFlags.getAllFlags(orgId)
+    res.status(200).json(toBooleanFlagMap(flags ?? {}))
+  } catch (error) {
+    console.error('Error fetching feature flags:', error)
+    res.status(500).json({ error: 'Failed to fetch feature flags' })
+  }
+})
+
+/**
+ * PUT /api/admin/feature-flags/:name
+ * Sets a global feature flag, or an org override when `?orgId=` is supplied.
+ */
+adminRouter.put('/feature-flags/:name', async (req: Request, res: Response) => {
+  const { name } = req.params
+  if (!featureFlags.isValidFeatureFlag(name)) {
+    res.status(400).json({ error: `Invalid feature flag name: ${name}` })
+    return
+  }
+
+  const bodyResult = updateFeatureFlagBodySchema.safeParse(req.body)
+  if (!bodyResult.success) {
+    res.status(400).json(formatValidationError(bodyResult.error))
+    return
+  }
+
+  const orgId = getStringQuery(req.query.orgId) ?? null
+  const { enabled, rollout_percentage, rules } = bodyResult.data
+
+  try {
+    const before = await featureFlags.getFlag(name, orgId)
+
+    const options: {
+      rollout_percentage?: number | null
+      rules?: featureFlags.FeatureFlagRule[] | null
+    } = {}
+    if (rollout_percentage !== undefined) {
+      options.rollout_percentage = rollout_percentage
+    }
+    if (rules !== undefined) {
+      options.rules = rules
+    }
+
+    if (Object.keys(options).length > 0) {
+      await featureFlags.setFlag(name, orgId, enabled, options)
+    } else {
+      await featureFlags.setFlag(name, orgId, enabled)
+    }
+
+    if (typeof featureFlags.clearCache === 'function') {
+      await featureFlags.clearCache()
+    }
+
+    const after = await featureFlags.getFlag(name, orgId)
+
+    await createAuditLog({
+      actor_user_id: req.user!.userId,
+      action: 'feature_flag.updated',
+      target_type: 'feature_flag',
+      target_id: name,
+      metadata: { name, orgId, before, after },
+    })
+
+    res.status(200).json({
+      name,
+      orgId,
+      enabled,
+      ...(rollout_percentage !== undefined ? { rollout_percentage } : {}),
+      ...(rules !== undefined ? { rules } : {}),
+      before,
+      after,
+    })
+  } catch (error) {
+    console.error(`Error updating feature flag ${name}:`, error)
+    res.status(500).json({ error: 'Failed to update feature flag' })
   }
 })
 

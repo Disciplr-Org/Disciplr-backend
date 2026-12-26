@@ -550,3 +550,17 @@ Each entry holds a fingerprint string (≤200 chars), a number, and an ISO times
 * **Type**: Histogram
 * **Description**: Latency distribution tracking for processed HTTP requests in seconds.
 * **Labels**: `method`, `route`, `status_class`
+
+## Background Job Metrics
+
+Background job metrics are exposed on `GET /api/metrics` from the `BackgroundJobSystem` instance attached to `app.locals.jobSystem` during `bootstrapApp()`.
+
+### `disciplr_job_queue_depth`
+* **Type**: Gauge
+* **Description**: Current number of pending jobs in the background job queue (`jobSystem.getMetrics().queueDepth`).
+* **Labels**: None (aggregate only)
+
+### `disciplr_job_failed_total`
+* **Type**: Counter
+* **Description**: Monotonic total of failed background jobs, incremented on scrape by the delta in `jobSystem.getMetrics().totals.failed` since the previous scrape so Prometheus `rate()` and `increase()` queries work as expected.
+* **Labels**: None (aggregate only)

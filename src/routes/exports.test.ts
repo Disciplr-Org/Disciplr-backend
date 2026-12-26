@@ -19,9 +19,38 @@ import {
   getDlqDepth,
   serializeExportData,
 } from '../services/exportQueue.js'
-import { setOrgMembers } from '../models/organizations.js'
 import { setAuditLogWriterForTests } from '../lib/audit-logs.js'
 import { initEnv, _resetEnvForTesting } from '../config/index.js'
+
+// ---------------------------------------------------------------------------
+// Membership service mock — replaces the former in-memory setOrgMembers() call.
+// resolveEffectiveOrgRole is controlled per-test via mockResolveOrgRole.
+// ---------------------------------------------------------------------------
+const mockResolveOrgRole = jest.fn<() => Promise<string | null>>(
+  async () => null,
+)
+
+jest.mock('../services/membership.js', () => ({
+  resolveEffectiveOrgRole: (...args: unknown[]) => mockResolveOrgRole(...args),
+}))
+
+/**
+ * Helper: configure the membership mock so that the given user is treated as
+ * a member of the given org (returns 'member' role) for the next test.
+ */
+function setOrgMember(orgId: string, userId: string): void {
+  mockResolveOrgRole.mockImplementation(async (uid: unknown, oid: unknown) =>
+    uid === userId && oid === orgId ? 'member' : null,
+  )
+}
+
+/**
+ * Helper: configure the membership mock so that no user is a member of any
+ * org (returns null for every lookup).
+ */
+function clearOrgMembers(): void {
+  mockResolveOrgRole.mockResolvedValue(null)
+}
 
 // Connection to this address is refused immediately and deterministically,
 // which makes the export data-fetch path fail fast in retry/failure tests.
@@ -191,7 +220,7 @@ describe('Export routes and CSV behavior', () => {
     await resetDlq()
     mockSignDownloadToken.mockClear()
     jest.restoreAllMocks()
-    setOrgMembers([])
+    clearOrgMembers()
     // Keep audit logging out of the DB in these route tests; the route wraps
     // the call in try/catch anyway, but a deterministic no-op writer keeps
     // output clean and makes download authorization tests hermetic.
@@ -641,7 +670,7 @@ describe('Export routes and CSV behavior', () => {
   })
 
   it('rejects cross-organization downloads with 403', async () => {
-    setOrgMembers([])
+    clearOrgMembers()
     const job = await createJob({
       userId: 'owner-org-user',
       isAdmin: false,
@@ -668,7 +697,7 @@ describe('Export routes and CSV behavior', () => {
   })
 
   it('allows an organization member to download an org-scoped export', async () => {
-    setOrgMembers([{ orgId: 'org-shared', userId: 'member-user', role: 'member' }])
+    setOrgMember('org-shared', 'member-user')
     const job = await createJob({
       userId: 'admin-owner',
       orgId: 'org-shared',
@@ -696,7 +725,7 @@ describe('Export routes and CSV behavior', () => {
   })
 
   it('allows an admin to download another user export regardless of membership', async () => {
-    setOrgMembers([])
+    clearOrgMembers()
     const job = await createJob({
       userId: 'owner-user',
       isAdmin: false,

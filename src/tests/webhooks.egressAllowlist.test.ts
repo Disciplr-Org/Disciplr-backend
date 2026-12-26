@@ -207,6 +207,20 @@ jest.unstable_mockModule('../repositories/webhookSubscriberRepository.js', () =>
         return sub
       },
     ),
+    update: jest.fn(
+      async (
+        id: string,
+        organizationId: string,
+        patch: { url?: string; events?: string[]; active?: boolean },
+      ): Promise<WebhookSubscriber | null> => {
+        const sub = mockSubscribers.find((s) => s.id === id && s.organizationId === organizationId)
+        if (!sub) return null
+        if (patch.url !== undefined) sub.url = patch.url
+        if (patch.events !== undefined) sub.events = [...patch.events]
+        if (patch.active !== undefined) sub.active = patch.active
+        return sub
+      },
+    ),
     remove: jest.fn(async (id: string): Promise<boolean> => {
       const idx = mockSubscribers.findIndex((s) => s.id === id)
       if (idx !== -1) { mockSubscribers.splice(idx, 1); return true }

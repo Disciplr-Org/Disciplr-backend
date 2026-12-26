@@ -1,5 +1,6 @@
 import { createAuditLog, AuditLog } from '../lib/audit-logs.js'
 import { db } from '../db/knex.js'
+import { appendVaultOutboxEvent } from './outboxRelay.js'
 import type { Knex } from 'knex'
 
 export type VerifierStatus = 'pending' | 'approved' | 'suspended' | 'deactivated'
@@ -650,6 +651,22 @@ export const recordMilestoneApproval = async (
           approval_status: approvalStatus,
         })
         .returning('*')
+
+      if (approvalStatus === 'approved') {
+        const parent = await trx('milestones as m')
+          .join('vaults as v', 'v.id', 'm.vault_id')
+          .select('m.vault_id', 'v.organization_id')
+          .where('m.id', milestoneId)
+          .first()
+
+        if (parent) {
+          await appendVaultOutboxEvent(trx, {
+            eventType: 'milestone.approved',
+            organizationId: parent.organization_id,
+            data: { vaultId: parent.vault_id, milestoneId, verifierUserId },
+          })
+        }
+      }
 
       return mapMilestoneApprovalRow(record)
     } catch (err) {

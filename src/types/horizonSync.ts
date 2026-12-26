@@ -9,6 +9,7 @@ export type EventType =
   | 'milestone_created'
   | 'milestone_validated'
   | 'settlement_summary'
+  | 'deadline_extended'
 
 // Parsed Event Interface
 export interface ParsedEvent {
@@ -17,7 +18,11 @@ export interface ParsedEvent {
   eventIndex: number
   ledgerNumber: number
   eventType: EventType
-  payload: VaultEventPayload | MilestoneEventPayload | ValidationEventPayload
+  payload:
+    | VaultEventPayload
+    | MilestoneEventPayload
+    | ValidationEventPayload
+    | DeadlineExtendedEventPayload
 }
 
 // Event Payload Interfaces
@@ -48,6 +53,18 @@ export interface ValidationEventPayload {
   validationResult: 'approved' | 'rejected' | 'pending_review'
   evidenceHash: string
   validatedAt: Date
+}
+
+/**
+ * Emitted by `extend_deadline` in the accountability_vault contract.
+ *
+ * The on-chain event data is the `(old_end, new_end_timestamp)` u64 tuple; the
+ * vault id travels in the second topic element.
+ */
+export interface DeadlineExtendedEventPayload {
+  vaultId: string
+  oldEndTimestamp: Date
+  newEndTimestamp: Date
 }
 
 /** Emitted by `claim` and `slash_on_miss` in the accountability_vault contract. */

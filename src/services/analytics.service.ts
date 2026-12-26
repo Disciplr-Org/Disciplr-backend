@@ -256,8 +256,26 @@ export async function getCapitalAnalytics(period: string = "all"): Promise<{
   };
 }
 
-export async function updateAnalyticsSummary(orgId?: string): Promise<void> {
-  await dbUpdateSummary()
+let summaryRecomputeInFlight: Promise<void> | null = null
+
+function startSummaryRecompute(bucketDateOrTimestamp?: string): Promise<void> {
+  if (!summaryRecomputeInFlight) {
+    const run =
+      bucketDateOrTimestamp !== undefined
+        ? dbUpdateSummary(bucketDateOrTimestamp)
+        : dbUpdateSummary()
+    summaryRecomputeInFlight = run.finally(() => {
+      summaryRecomputeInFlight = null
+    })
+  }
+  return summaryRecomputeInFlight
+}
+
+export async function updateAnalyticsSummary(
+  orgId?: string,
+  bucketDateOrTimestamp?: string,
+): Promise<void> {
+  await startSummaryRecompute(bucketDateOrTimestamp)
   await invalidate('analytics:overall', orgId)
 }
 

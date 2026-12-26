@@ -17,9 +17,13 @@ import * as loggerModule from '../middleware/logger.js'
 
 function mockRes() {
   let finishHandler: () => void = () => {}
+  const headers: Record<string, string> = {}
   return {
     statusCode: 200,
-    getHeaders: () => ({}),
+    getHeaders: () => headers,
+    setHeader: (name: string, value: string) => {
+      headers[name.toLowerCase()] = value
+    },
     on: ((event: string, handler: () => void) => {
       if (event === 'finish') finishHandler = handler
       return mockRes() as Response
@@ -283,6 +287,51 @@ describe('requestLogger sampling', () => {
       requestLogger(req as Request, res as Response, next)
 
       expect((req as any).logger).toBeDefined()
+    })
+
+    it('sets X-Request-Id response header to the generated correlation ID', () => {
+      requestLogger(req as Request, res as Response, next)
+
+      const correlationId = (req as any).correlationId
+      expect(correlationId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      )
+      expect(res.getHeaders()['x-request-id']).toBe(correlationId)
+    })
+
+    it('echoes a valid inbound correlation ID in X-Request-Id', () => {
+      req.headers = { 'x-request-id': 'req-abc_123.xyz' }
+
+      requestLogger(req as Request, res as Response, next)
+
+      expect((req as any).correlationId).toBe('req-abc_123.xyz')
+      expect(res.getHeaders()['x-request-id']).toBe('req-abc_123.xyz')
+    })
+
+    it('replaces an inbound ID containing control characters with a UUID', () => {
+      req.headers = { 'x-request-id': 'abc\nINJECT' }
+
+      requestLogger(req as Request, res as Response, next)
+
+      const correlationId = (req as any).correlationId
+      expect(correlationId).not.toContain('abc')
+      expect(correlationId).not.toContain('INJECT')
+      expect(correlationId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      )
+      expect(res.getHeaders()['x-request-id']).toBe(correlationId)
+    })
+
+    it('rejects inbound IDs longer than 128 characters', () => {
+      const tooLong = 'a'.repeat(129)
+      req.headers = { 'x-request-id': tooLong }
+
+      requestLogger(req as Request, res as Response, next)
+
+      expect((req as any).correlationId).not.toBe(tooLong)
+      expect((req as any).correlationId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      )
     })
   })
 

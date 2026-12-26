@@ -50,7 +50,7 @@ const fakeDbMilestones = new Map<string, FakeMilestoneRow[]>();
 
 // A faked PG client/pool that perfectly mimics PostgreSQL's optimistic locking with xmin
 // The simulator stands in for the untyped `pg` driver, hence the loose parameter/row types.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 const fakeClientQuery = async (sql: string, params: any[] = []): Promise<{ rows: any[] }> => {
   const sqlTrimmed = sql.trim().replace(/\s+/g, " ");
 

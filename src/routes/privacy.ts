@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js'
 import { authenticate } from '../middleware/auth.js'
 import { strictRateLimiter } from '../middleware/rateLimiter.js'
 import { AbuseMonitor } from '../services/abuse-monitor.js'
+import { collectPersonalData } from '../services/privacyExport.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { AppError } from '../middleware/errorHandler.js'
 
@@ -53,21 +54,13 @@ privacyRouter.get('/export', authenticate, async (req: Request, res: Response, n
     }
 
     try {
-        const userData = await prisma.vault.findMany({
-            where: { creatorId: creator },
-            include: {
-                creator: {
-                    select: { id: true }
-                }
-            }
-        })
+        const data = await collectPersonalData(creator)
 
         res.json({
             creator,
             exportDate: utcNow(),
-            data: {
-                vaults: userData,
-            },
+            truncated: data.truncated,
+            data,
         })
     } catch (error: any) {
         return next(AppError.internal(error.message))
