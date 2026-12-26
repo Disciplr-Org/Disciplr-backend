@@ -525,13 +525,28 @@ export const isUrlAllowedForOrg = async (
   return { allowed: true }
 }
 
+export interface AddSubscriberOptions {
+  schemaVersion?: number
+  active?: boolean
+}
+
 export const addSubscriber = async (
   organizationId: string,
   url: string,
   secret: string,
   events: string[],
-  schemaVersion: number = DEFAULT_SCHEMA_VERSION,
+  schemaVersionOrOptions: number | AddSubscriberOptions = DEFAULT_SCHEMA_VERSION,
+  activeArg?: boolean,
 ): Promise<WebhookSubscriber> => {
+  const schemaVersion =
+    typeof schemaVersionOrOptions === 'number'
+      ? schemaVersionOrOptions
+      : (schemaVersionOrOptions.schemaVersion ?? DEFAULT_SCHEMA_VERSION)
+  const active =
+    typeof schemaVersionOrOptions === 'object'
+      ? (schemaVersionOrOptions.active ?? true)
+      : (activeArg ?? true)
+
   if (!secret || typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
     throw new Error(
       `Webhook signing secret must be a non-empty string of at least ${MIN_SECRET_LENGTH} characters`,
@@ -558,7 +573,7 @@ export const addSubscriber = async (
     )
   }
 
-  return repo.create({ organizationId, url, secret, events, schemaVersion })
+  return repo.create({ organizationId, url, secret, events, active, schemaVersion })
 }
 
 export const removeSubscriber = async (id: string): Promise<boolean> => {

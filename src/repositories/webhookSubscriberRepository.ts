@@ -218,6 +218,7 @@ export class WebhookSubscriberRepository {
     url: string
     secret: string
     events: string[]
+    active?: boolean
     schemaVersion?: number
     fieldPolicy?: FieldPolicy
   }): Promise<WebhookSubscriber> {
@@ -227,6 +228,7 @@ export class WebhookSubscriberRepository {
         url: data.url,
         secret: encryptField(data.secret),
         events: JSON.stringify(data.events),
+        active: data.active ?? true,
         schema_version: data.schemaVersion ?? 1,
         field_policy: JSON.stringify(data.fieldPolicy ?? DEFAULT_FIELD_POLICY),
       })
