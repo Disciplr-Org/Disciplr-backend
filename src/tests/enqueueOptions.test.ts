@@ -1,6 +1,6 @@
 
 import './initTestEnv.js'
-import { describe, it, expect, afterAll } from '@jest/globals'
+import { describe, it, expect } from '@jest/globals'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import request from 'supertest'
 import { generateAccessToken } from '../lib/auth-utils.js'
@@ -55,9 +55,7 @@ describe('Jobs API Zod Validation - POST /api/jobs/enqueue', () => {
     })
   })
 
-  // TODO(ci): re-enable — POST /api/jobs/enqueue returns 404 {} for
-  // 'saved-search.evaluate' in this harness; root cause not yet identified.
-  it.skip('successfully enqueues every supported job type in JOB_TYPES', async () => {
+  it('successfully enqueues every supported job type in JOB_TYPES', async () => {
     const validPayloads: Record<string, object> = {
       'notification.send': { recipient: 'user@example.com', subject: 'Subject', body: 'Body' },
       'deadline.check': { triggerSource: 'manual' },
@@ -102,6 +100,22 @@ describe('Jobs API Zod Validation - POST /api/jobs/enqueue', () => {
         },
       })
     }
+    // Explicit regression assertion for saved-search.evaluate (previously skipped due to 404)
+    const savedSearchRes = await request(testApp)
+      .post('/api/jobs/enqueue')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        type: 'saved-search.evaluate',
+        payload: { searchId: 'search-1', batchSize: 10 },
+      })
+      .expect(202)
+
+    expect(savedSearchRes.body).toMatchObject({
+      queued: true,
+      job: {
+        type: 'saved-search.evaluate',
+      },
+    })
   })
 
   it('returns 400 and VALIDATION_ERROR details for invalid payload shape', async () => {

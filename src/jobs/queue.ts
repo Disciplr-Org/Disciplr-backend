@@ -302,7 +302,11 @@ export class InMemoryJobQueue {
     this.totals.enqueued += 1
 
     if (this.running) {
-      void this.drain()
+      queueMicrotask(() => {
+        if (this.running) {
+          void this.drain()
+        }
+      })
     }
 
     return {
