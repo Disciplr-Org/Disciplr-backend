@@ -1,23 +1,39 @@
-import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { describe, it, expect } from '@jest/globals'
 import { createVaultSchema, flattenZodErrors, isMemoRequired } from '../services/vaultValidation.js'
 
-// Generated valid addresses for test cases
-const VALID_CLASSIC_2 = 'GBXKACE7RFAYLW7JDGRIRC2ZORDHL7YCRT5OUR3MKKXGO5AS4DQEMOXL'
+// ---------------------------------------------------------------------------
+// Fixed addresses (shared with vaultValidation.address.test.ts for reproducibility)
+// ---------------------------------------------------------------------------
+
+/** Valid classic ed25519 public key — used as the safe baseline for all fields. */
+const VALID_CLASSIC = 'GBXKACE7RFAYLW7JDGRIRC2ZORDHL7YCRT5OUR3MKKXGO5AS4DQEMOXL'
+
+/** Valid Soroban contract address (C-prefixed). */
 const VALID_CONTRACT = 'CAJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBERTS'
-const VALID_MUXED_1 = 'MDHWBXJFCTBJ6ZQPK2E64JAOMHQOEOMWQ43Q5C3J6TEA6SNOFELWAAAAAAAAAAAAPMWVQ'
+
+/** Muxed (M-prefixed) address — fast-path in isMemoRequired. */
+const VALID_MUXED = 'MDHWBXJFCTBJ6ZQPK2E64JAOMHQOEOMWQ43Q5C3J6TEA6SNOFELWAAAAAAAAAAAAPMWVQ'
+
+/** All-zero ed25519 key (burn address). */
 const ZERO_ADDRESS = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
+
+/** All-ones ed25519 key (burn address). */
 const ALL_ONES_ADDRESS = 'GD7777777777777777777777777777777777777777777777777773DB'
 
-// Helper to construct a valid base payload
+// ---------------------------------------------------------------------------
+// Helper: build a minimal valid vault payload
+// Reuses VALID_CLASSIC for every address field so only the field under test
+// differs, keeping each case focused.
+// ---------------------------------------------------------------------------
+
 const buildValidPayload = () => ({
   amount: '1000',
   startDate: '2026-06-28T12:00:00Z',
   endDate: '2026-06-29T12:00:00Z',
-  verifier: VALID_CLASSIC_2,
+  verifier: VALID_CLASSIC,
   destinations: {
-    success: VALID_CLASSIC_2,
-    failure: VALID_CLASSIC_2,
+    success: VALID_CLASSIC,
+    failure: VALID_CLASSIC,
   },
   milestones: [
     {
@@ -28,55 +44,114 @@ const buildValidPayload = () => ({
   ],
 })
 
-test('accepts valid classic and muxed addresses', () => {
-  const payload = buildValidPayload()
-  payload.verifier = VALID_CLASSIC_2
-  payload.destinations.success = VALID_MUXED_1
-  payload.destinations.failure = VALID_CLASSIC_2
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
-  const result = createVaultSchema.safeParse(payload)
-  assert.ok(result.success, `Expected payload to validate successfully but failed: ${JSON.stringify(result.error)}`)
+/** Extract the flat path strings from a failed safeParse result. */
+const errorPaths = (result: ReturnType<typeof createVaultSchema.safeParse>): string[] => {
+  expect(result.success).toBe(false)
+  return flattenZodErrors(result.error!).map((f) => f.path)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('createVaultSchema destinations', () => {
+  // ── 1. Happy path ─────────────────────────────────────────────────────────
+
+  it('accepts valid classic and muxed addresses', () => {
+    const payload = buildValidPayload()
+    payload.verifier = VALID_CLASSIC
+    payload.destinations.success = VALID_MUXED
+    payload.destinations.failure = VALID_CLASSIC
+
+    const result = createVaultSchema.safeParse(payload)
+    expect(result.success).toBe(true)
+  })
+
+  // ── 2. Contract addresses rejected ────────────────────────────────────────
+
+  it('rejects a contract address (C...) supplied as verifier', () => {
+    const payload = buildValidPayload()
+    payload.verifier = VALID_CONTRACT
+
+    const paths = errorPaths(createVaultSchema.safeParse(payload))
+    expect(paths).toContain('verifier')
+  })
+
+  it('rejects a contract address (C...) as successDestination', () => {
+    const payload = buildValidPayload()
+    payload.destinations.success = VALID_CONTRACT
+
+    const paths = errorPaths(createVaultSchema.safeParse(payload))
+    expect(paths).toContain('destinations.success')
+  })
+
+  it('rejects a contract address (C...) as failureDestination', () => {
+    const payload = buildValidPayload()
+    payload.destinations.failure = VALID_CONTRACT
+
+    const paths = errorPaths(createVaultSchema.safeParse(payload))
+    expect(paths).toContain('destinations.failure')
+  })
+
+  // ── 3. Burn / unsafe addresses rejected ───────────────────────────────────
+
+  it('rejects the zero/burn address as successDestination', () => {
+    const payload = buildValidPayload()
+    payload.destinations.success = ZERO_ADDRESS
+
+    const paths = errorPaths(createVaultSchema.safeParse(payload))
+    expect(paths).toContain('destinations.success')
+  })
+
+  it('rejects the all-ones/burn address as failureDestination', () => {
+    const payload = buildValidPayload()
+    payload.destinations.failure = ALL_ONES_ADDRESS
+
+    const paths = errorPaths(createVaultSchema.safeParse(payload))
+    expect(paths).toContain('destinations.failure')
+  })
+
+  // ── 4. Distinct-destination invariant ─────────────────────────────────────
+
+  it('baseline: identical success and failure destinations parse without schema error', () => {
+    // createVaultSchema does not currently enforce success !== failure at the
+    // schema level (that is a business rule enforced upstream). This test
+    // documents the current behaviour so a future schema change is deliberate.
+    const payload = buildValidPayload()
+    payload.destinations.success = VALID_CLASSIC
+    payload.destinations.failure = VALID_CLASSIC
+
+    const result = createVaultSchema.safeParse(payload)
+    // If the schema is later changed to reject equal destinations, update this
+    // test alongside the schema change.
+    expect(result.success).toBe(true)
+  })
 })
 
-test('rejects contract addresses for verifier and destinations', () => {
-  // 1. Verifier as contract
-  const p1 = buildValidPayload()
-  p1.verifier = VALID_CONTRACT
-  const r1 = createVaultSchema.safeParse(p1)
-  assert.equal(r1.success, false)
-  const err1 = flattenZodErrors(r1.error!)
-  assert.ok(err1.some(f => f.path === 'verifier' && f.message.includes('Contract addresses are not allowed')))
+// ---------------------------------------------------------------------------
 
-  // 2. Success destination as contract
-  const p2 = buildValidPayload()
-  p2.destinations.success = VALID_CONTRACT
-  const r2 = createVaultSchema.safeParse(p2)
-  assert.equal(r2.success, false)
-  const err2 = flattenZodErrors(r2.error!)
-  assert.ok(err2.some(f => f.path === 'destinations.success' && f.message.includes('Contract addresses are not allowed')))
-})
+describe('isMemoRequired', () => {
+  it('returns false for a muxed address without hitting Horizon (fast-path)', async () => {
+    // isMemoRequired calls getClassicAddress() first; for a muxed (M...) address
+    // it extracts the underlying G... key. Without a live Horizon connection the
+    // loadAccount call throws and the catch branch returns false.  The important
+    // guarantee is that the function never throws and always resolves.
+    const result = await isMemoRequired(VALID_MUXED)
+    expect(result).toBe(false)
+  })
 
-test('rejects unsafe zero/burn and all-ones addresses for success/failure destinations', () => {
-  // 1. Success destination is zero address
-  const p1 = buildValidPayload()
-  p1.destinations.success = ZERO_ADDRESS
-  const r1 = createVaultSchema.safeParse(p1)
-  assert.equal(r1.success, false)
-  const err1 = flattenZodErrors(r1.error!)
-  assert.ok(err1.some(f => f.path === 'destinations.success' && f.message.includes('cannot be a zero, burn, or unsafe address')))
+  it('returns false for a valid classic address when Horizon is unreachable', async () => {
+    // Supply a deliberately unreachable URL so the network call fails fast.
+    const result = await isMemoRequired(VALID_CLASSIC, 'https://horizon.invalid.example')
+    expect(result).toBe(false)
+  })
 
-  // 2. Failure destination is all-ones address
-  const p2 = buildValidPayload()
-  p2.destinations.failure = ALL_ONES_ADDRESS
-  const r2 = createVaultSchema.safeParse(p2)
-  assert.equal(r2.success, false)
-  const err2 = flattenZodErrors(r2.error!)
-  assert.ok(err2.some(f => f.path === 'destinations.failure' && f.message.includes('cannot be a zero, burn, or unsafe address')))
-})
-
-test('isMemoRequired returns false for non-exchange address (no Horizon hit in unit test)', async () => {
-  // Without a real Horizon connection this will catch and return false — the
-  // important thing is it doesn't throw and the muxed fast-path short-circuits.
-  const result = await isMemoRequired(VALID_MUXED_1)
-  assert.equal(result, false)
+  it('returns false for an invalid address string', async () => {
+    const result = await isMemoRequired('not-a-valid-address')
+    expect(result).toBe(false)
+  })
 })

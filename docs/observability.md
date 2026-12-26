@@ -18,7 +18,7 @@ This guide describes the end-to-end observability stack in Disciplr backend: how
 | Request context | Correlation ID (generated or forwarded) | `src/middleware/logger.ts`, `src/middleware/requestLogger.ts` |
 | Structured logs | Pino JSON with redaction | `src/middleware/logger.ts` |
 | HTTP metrics (RED) | `prom-client` Counter + Histogram | `src/observability/httpMetrics.ts` |
-| System/job/listener metrics | `prom-client` Gauges (custom registry) | `src/routes/metrics.ts` |
+| System/job/listener metrics | `prom-client` Gauges & Counter (custom registry) | `src/routes/metrics.ts` |
 | Default process metrics | `prom-client` built-in collectors | `src/routes/metrics.ts` (`collectDefaultMetrics`) |
 
 **Tracing status:** The codebase does **not** currently use OpenTelemetry. Request identity is carried via a `correlationId` (not a W3C `traceparent`). There is no span-based distributed trace export. The correlation ID is the closest equivalent to a trace ID for log correlation; see [Correlation ID ↔ Trace ID](#correlation-id--trace-id).
@@ -30,12 +30,13 @@ This guide describes the end-to-end observability stack in Disciplr backend: how
 ### 1. Inbound HTTP → Express Middleware
 
 1. `httpMetricsMiddleware` (`src/app.ts:19`, `src/observability/httpMetrics.ts:38`) records request start time and emits `http_requests_total` + `http_request_duration_seconds` on `res.finish`.
-2. `requestLogger` (`src/middleware/requestLogger.ts:49`) extracts or generates a `correlationId` via `getOrGenerateCorrelationId` (`src/middleware/logger.ts:103`), attaches it to `req.correlationId` and creates a Pino child logger at `req.logger`.
+2. `requestLogger` (`src/middleware/requestLogger.ts`) is mounted in `src/app.ts` right after `tracingMiddleware` and before the routers. It extracts or generates a `correlationId` via `getOrGenerateCorrelationId` (`src/middleware/logger.ts`), attaches it to `req.correlationId`, sets the `X-Request-Id` response header on every response, and creates a Pino child logger at `req.logger`. It is the sole access-log owner (`privacyLogger` is not mounted in `app.ts`).
 3. The correlation ID is derived from inbound headers in priority order:
    - `x-correlation-id`
    - `x-request-id`
-   - Generated fallback: `${Date.now()}-${random}`
-4. `errorHandler` (`src/middleware/errorHandler.ts`) echoes `x-request-id` back in error responses — note it does **not** echo the generated correlation ID, so clients receiving a fallback ID cannot map the response to a log line by ID alone.
+   - Each inbound value is accepted only when it matches `^[A-Za-z0-9._-]{1,128}$`; otherwise it is ignored.
+   - Generated fallback: `randomUUID()`
+4. `errorHandler` and `notFound` (`src/middleware/errorHandler.ts`, `src/middleware/notFound.ts`) return `req.correlationId` as `requestId` in every error envelope, falling back to an inbound `x-request-id` header when the logger is not mounted.
 
 ### 2. Application Code
 
@@ -85,7 +86,7 @@ There is **no OpenTelemetry trace ID** in this codebase. The `correlationId` fie
 | `correlationId` (log-scoped) | Yes | `src/middleware/logger.ts:93-111` |
 | `correlationId` on `req` | Yes | `src/middleware/requestLogger.ts:62` |
 | `x-request-id` echoed in error responses | Yes | `src/middleware/errorHandler.ts` |
-| `correlationId` echoed in responses | **No** | — |
+| `correlationId` echoed in responses | Yes | `X-Request-Id` header (`src/middleware/requestLogger.ts`) + `error.requestId` |
 | Correlation ID propagated to Horizon listener | **No** | Separate process |
 | Correlation ID propagated to jobs | **No** | No context field on `InternalQueuedJob` |
 
@@ -113,7 +114,7 @@ All defined in `src/routes/metrics.ts`. Aggregate-only — no tenant/org/user la
 | Name | Type | Description | SLO / Alert Use |
 |------|------|-------------|-----------------|
 | `disciplr_job_queue_depth` | Gauge | Current depth of the background job queue | [SLO 1](runbooks/on-call-slo.md#slo-1-job-queue-depth): warning >100/5m, critical >500/2m |
-| `disciplr_job_failed_total` | Gauge | Total number of failed jobs | Trend monitoring (note: semantically a counter; emitted as gauge) |
+| `disciplr_job_failed_total` | Counter | Total number of failed jobs | Failure rate monitoring (`rate(disciplr_job_failed_total[5m])`) |
 | `disciplr_db_available_connections` | Gauge | Available DB connections in pool | [SLO 2](runbooks/on-call-slo.md#slo-2-db-connection-pool): warning >80%/5m, critical >95%/1m |
 | `disciplr_db_waiting_clients` | Gauge | Clients waiting for a DB connection | [SLO 2](runbooks/on-call-slo.md#slo-2-db-connection-pool): warning >2/5m |
 | `disciplr_horizon_listener_lag` | Gauge | Listener lag in ledgers | [SLO 3](runbooks/on-call-slo.md#slo-3-listener-lag): warning >30/5m, critical >120/2m |
@@ -198,11 +199,9 @@ Admin debug overrides (require `ADMIN_API_KEY`):
 ## Known Gaps & Future Work
 
 1. **No OpenTelemetry.** No packages, SDK, or instrumentation. Correlation ID is log-only and not a W3C trace context.
-2. **Correlation ID not returned in responses.** `errorHandler` echoes `x-request-id` but not the generated `correlationId`.
-3. **HTTP RED metrics on wrong registry.** `http_requests_total` / `http_request_duration_seconds` are on the default registry, not the app's `metricsRegistry`, so they are not exposed on `/api/metrics`.
-4. **Duplicate metric registration.** `disciplr_webhook_dispatch_in_flight` and `disciplr_webhook_dispatch_queue_depth` are declared in both `src/routes/metrics.ts` and `src/services/boundedWebhookDispatcher.ts`.
-5. **`job_failed_total` typed as Gauge** despite monotonic-counter semantics.
-6. **No context propagation** to the Horizon listener (separate process) or background jobs (no context field on `InternalQueuedJob`).
+2. **HTTP RED metrics on wrong registry.** `http_requests_total` / `http_request_duration_seconds` are on the default registry, not the app's `metricsRegistry`, so they are not exposed on `/api/metrics`.
+3. **`job_failed_total` typed as Gauge** despite monotonic-counter semantics.
+4. **No context propagation** to the Horizon listener (separate process) or background jobs (no context field on `InternalQueuedJob`).
 
 ---
 

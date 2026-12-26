@@ -48,7 +48,7 @@ To create an index without blocking concurrent writes, use `CREATE INDEX CONCURR
 
 Because PostgreSQL prohibits `CREATE INDEX CONCURRENTLY` inside a transaction block, you must explicitly disable Knex's default transaction wrapping by exporting `config = { transaction: false }` in your migration file.
 
-Example (`db/migrations/20260301000000_add_concurrent_index.cjs`):
+Example migration file:
 ```javascript
 exports.config = { transaction: false };
 

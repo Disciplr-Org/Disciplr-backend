@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 import { jest, describe, it, expect, beforeEach, beforeAll } from '@jest/globals'
 import type { MilestoneReminderItem } from '../types/notification.js'
 

@@ -1,5 +1,4 @@
 node_modules/
-package-lock.json
 dist
 *.local
 .env
@@ -13,3 +12,7 @@ coverage/
 .vercel
 .env*
 data/*.db*
+
+# Local tooling dumps
+branch_structure.json
+skills-lock.json

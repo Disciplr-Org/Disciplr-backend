@@ -19,6 +19,18 @@ const ORG_ANALYTICS_PATHS = [
   '/api/orgs/{orgId}/teams/rollup',
 ]
 
+const ORG_MEMBER_OPERATIONS: Array<[string, string]> = [
+  ['get', '/api/organizations/{orgId}/members'],
+  ['post', '/api/organizations/{orgId}/members'],
+  ['delete', '/api/organizations/{orgId}/members/{userId}'],
+  ['patch', '/api/organizations/{orgId}/members/{userId}/role'],
+  ['post', '/api/organizations/{orgId}/transfer-ownership'],
+  ['post', '/api/organizations/{orgId}/invitations'],
+  ['post', '/api/organizations/{orgId}/invitations/{id}/resend'],
+  ['delete', '/api/organizations/{orgId}/invitations/{id}'],
+  ['post', '/api/organizations/{orgId}/invitations/accept'],
+]
+
 describe('OpenAPI org vault and analytics paths', () => {
   it.each(ORG_VAULT_PATHS)('documents %s', (path) => {
     expect(paths[path]).toBeDefined()
@@ -43,5 +55,15 @@ describe('OpenAPI org vault and analytics paths', () => {
         expect(operation.security).toEqual([{ bearerAuth: [] }])
       }
     }
+  })
+})
+
+describe('OpenAPI organization member and invitation paths', () => {
+  it.each(ORG_MEMBER_OPERATIONS)('documents %s %s', (method, path) => {
+    const operation = (paths[path] as Record<string, any> | undefined)?.[method]
+    expect(operation).toBeDefined()
+    expect(operation.security).toEqual([{ bearerAuth: [] }])
+    expect(operation.tags).toContain('Organization Members')
+    expect(operation.responses?.[403]).toBeDefined()
   })
 })

@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/rbac.js'
 import { requireScopes } from '../middleware/apiKeyAuth.js'
 import { ApiScope } from '../types/auth.js'
 import { UserRole } from '../types/user.js'
+import { VaultStatus } from '../types/vault.js'
 import { VaultService } from '../services/vault.service.js'
 import { disputeVault, resolveDispute } from '../services/vaultTransitions.js'
 import { applyFilters, applySort, paginateArray } from '../utils/pagination.js'
@@ -16,16 +17,17 @@ import {
   type OwnerContext,
 } from '../services/idempotency.js'
 import { buildVaultCreationPayload } from '../services/soroban.js'
-import { createVaultWithMilestones, getVaultById, listVaults, cancelVaultById, updateVaultById, getVaultRevisionById, getVaultETag } from '../services/vaultStore.js'
+import { createVaultWithMilestones, getVaultById, listVaults, cancelVaultById, updateVaultById, getVaultETag } from '../services/vaultStore.js'
 import { createVaultIdempotently, VaultCreationIdempotencyConflictError, VaultCreationInProgressError, VaultCreationOwnerError } from '../services/vaultCreationIdempotency.js'
-import { createVaultSchema, flattenZodErrors, isValidStellarAddress, isMemoRequired, assertValidVaultCreateResponse } from '../services/vaultValidation.js'
+import { createVaultSchema, vaultPatchSchema, rejectedVaultPatchFields, flattenZodErrors, isValidStellarAddress, isMemoRequired, assertValidVaultCreateResponse } from '../services/vaultValidation.js'
 import { StrKey } from '@stellar/stellar-sdk'
 import { AppError } from '../middleware/errorHandler.js'
 import { queryParser } from '../middleware/queryParser.js'
-import { utcNow } from '../utils/timestamps.js'
 import { etagMatches } from '../utils/etag.js'
 import type { PersistedVault, VaultCreateResponse } from '../types/vaults.js'
+import { DISPUTE_RESOLUTION_TARGETS, type DisputeResolutionTarget } from '../types/vault.js'
 import { requireVaultReadAccess, resolveVaultActor } from '../services/vaultAccess.js'
+import { createVaultPrefillFromVault } from '../utils/vaultPrefill.js'
 
 export const vaultsRouter = Router()
 
@@ -60,47 +62,6 @@ const requireValidVaultId = (req: Request, res: Response, next: NextFunction): v
  */
 const resolveActorUserId = (req: Request): string | null =>
   req.user?.userId ?? req.apiKeyAuth?.userId ?? null
-
-// ─── Minimal compatibility exports for test support ───────────────────────────
-// These exports maintain backward compatibility for existing test suites that
-// rely on the old in-memory vault array pattern. Per maintainer request (option 2).
-// Tests should be migrated to use vaultStore helpers directly over time.
-
-export interface Vault {
-  id: string
-  creator: string
-  amount: string
-  status: 'draft' | 'active' | 'completed' | 'failed' | 'cancelled' | 'disputed'
-  startTimestamp: string
-  endTimestamp: string
-  successDestination: string
-  failureDestination: string
-  verifier?: string
-  createdAt: string
-  endDate?: string  // Alias for endTimestamp (used in some tests)
-  lateCheckInWindowSecs?: number
-}
-
-// In-memory vault array for test compatibility only
-let testVaults: Vault[] = []
-
-/**
- * Sets the in-memory vault array for test purposes.
- * This is a compatibility shim for existing tests.
- * Production code should use vaultStore helpers instead.
- */
-export const setVaults = (newVaults: Vault[]): void => {
-  testVaults = newVaults
-}
-
-/**
- * Gets the in-memory vault array for test purposes.
- * This is a compatibility shim for existing tests.
- */
-export const getTestVaults = (): Vault[] => testVaults
-
-// Export the array for direct access in tests (legacy pattern)
-export const vaults = testVaults
 
 // GET /api/vaults
 vaultsRouter.get(
@@ -256,7 +217,7 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
       metadata: { creator: input.creator, amount: input.amount },
     })
 
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(replayed ? 200 : 201).json(responseBody)
   } catch (error) {
     if (error instanceof VaultCreationIdempotencyConflictError || error instanceof VaultCreationOwnerError) {
@@ -271,6 +232,34 @@ vaultsRouter.post('/', authenticate, async (req: Request, res: Response, next: N
     res.status(500).json({ error: 'Failed to create vault.' })
   }
 })
+
+// ─── GET /api/vaults/:id/template ────────────────────────────────────────────
+
+// GET /api/vaults/:id/template
+// Returns the clone prefill payload (amount, verifier, destinations and
+// milestones only) using the same read guards and 404 behaviour as the detail
+// route.
+vaultsRouter.get(
+  '/:id/template',
+  authenticate,
+  requireScopes(ApiScope.ReadVaults),
+  requireValidVaultId,
+  requireVaultReadAccess,
+  async (req: Request, res: Response) => {
+    try {
+      const vault = (res.locals.vault as PersistedVault) ?? (await getVaultById(req.params.id))
+
+      if (!vault) {
+        res.status(404).json({ error: 'Vault not found' })
+        return
+      }
+
+      res.json(createVaultPrefillFromVault(vault).createVaultPrefill)
+    } catch (_err) {
+      res.status(500).json({ error: 'Failed to fetch vault template' })
+    }
+  },
+)
 
 // ─── GET /api/vaults/:id ─────────────────────────────────────────────────────
 
@@ -309,6 +298,16 @@ vaultsRouter.get('/:id', authenticate, requireScopes(ApiScope.ReadVaults), requi
 })
 
 // PATCH /api/vaults/:id — optimistic-lock update; requires X-Vault-Revision header
+//
+// Authorization: only the vault creator (the verified principal returned by
+// `resolveActorUserId`) or an admin may patch a vault. Everyone else gets the
+// same 404 as `requireVaultReadAccess`, so vault existence does not leak.
+//
+// Field allow-list: `vaultPatchSchema` is strict and omits `status` and
+// `creator`, and the remaining fields are editable only while the vault is a
+// draft. Payout destinations, amount, and verifier can therefore never be
+// re-pointed after the vault is active, and status changes must go through the
+// cancel and dispute routes.
 vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Request, res: Response) => {
   const revision = req.header('x-vault-revision') ?? ''
   if (!revision) {
@@ -316,8 +315,69 @@ vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Reques
     return
   }
 
+  const vaultId = req.params.id
+  const actorUserId = resolveActorUserId(req)
+  const actorRole = req.user?.role
+  const isAdmin = typeof actorRole === 'string' && actorRole.toUpperCase() === UserRole.ADMIN
+
   try {
-    const updated = await updateVaultById(req.params.id, revision, req.body)
+    const existingVault = await getVaultById(vaultId)
+    if (!existingVault || (actorUserId !== existingVault.creator && !isAdmin)) {
+      res.status(404).json({ error: 'Vault not found' })
+      return
+    }
+
+    const parseResult = vaultPatchSchema.safeParse(req.body ?? {})
+    if (!parseResult.success) {
+      const rejectedFields = rejectedVaultPatchFields(parseResult.error)
+      if (rejectedFields.length > 0) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Fields are not editable through this endpoint: ${rejectedFields.join(', ')}`,
+            rejectedFields,
+          },
+          details: flattenZodErrors(parseResult.error),
+        })
+        return
+      }
+      res.status(400).json({ details: flattenZodErrors(parseResult.error) })
+      return
+    }
+
+    const fields = Object.entries(parseResult.data)
+      .filter(([, value]) => value !== undefined)
+      .map(([field]) => field)
+
+    if (fields.length === 0) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'No editable vault fields provided' },
+      })
+      return
+    }
+
+    // Payout and configuration fields are draft-only: once a vault is staked
+    // and active, the destination addresses and verifier are fixed on-chain.
+    if (existingVault.status !== VaultStatus.DRAFT) {
+      res.status(409).json({
+        error: {
+          code: 'VAULT_NOT_EDITABLE',
+          message: `Vault fields can only be changed while status is 'draft' (current status: '${existingVault.status}')`,
+        },
+      })
+      return
+    }
+
+    const updated = await updateVaultById(vaultId, revision, parseResult.data)
+
+    await createAuditLog({
+      actor_user_id: actorUserId ?? 'unknown',
+      action: 'vault.updated',
+      target_type: 'vault',
+      target_id: vaultId,
+      metadata: { fields },
+    })
+
     res.json(updated)
   } catch (err: any) {
     if (err?.status === 409) {
@@ -328,6 +388,7 @@ vaultsRouter.patch('/:id', authenticate, requireValidVaultId, async (req: Reques
       res.status(400).json({ error: err.message })
       return
     }
+    console.error(`Failed to update vault ${vaultId}:`, err)
     res.status(500).json({ error: 'Failed to update vault' })
   }
 })
@@ -363,7 +424,7 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     }
 
     // Use the transactional cancelVaultById that enforces state machine
-    const cancelResult = await cancelVaultById(vaultId)
+    const cancelResult = await cancelVaultById(vaultId, actorUserId ?? undefined)
 
     if ('error' in cancelResult) {
       if (cancelResult.error === 'not_found') {
@@ -392,25 +453,11 @@ vaultsRouter.post('/:id/cancel', authenticate, requireValidVaultId, async (req, 
     }
 
     // Success: vault was cancelled
-    const { vault, previousStatus } = cancelResult as { vault: any; previousStatus: string }
+    const { vault } = cancelResult as { vault: any; previousStatus: string }
 
-    await createAuditLog({
-      actor_user_id: actorUserId,
-      action: 'vault.cancelled',
-      target_type: 'vault',
-      target_id: vaultId,
-      metadata: { previousStatus, actor: actorUserId },
-    })
+    // The cancellation event and audit entry were committed atomically by cancelVaultById.
 
-    // TODO: Insert vault_outbox row for webhook delivery
-    // await db('vault_outbox').insert({
-    //   vault_id: vaultId,
-    //   event_type: 'vault.cancelled',
-    //   payload: JSON.stringify({ vault, previousStatus }),
-    //   created_at: new Date(),
-    // })
-
-    updateAnalyticsSummary()
+    updateAnalyticsSummary(undefined, vault.createdAt)
     res.status(200).json({
       message: 'Vault cancelled',
       id: vaultId,
@@ -435,12 +482,9 @@ vaultsRouter.post('/:id/dispute', authenticate, requireAdmin, requireValidVaultI
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault placed into disputed state', id: req.params.id })
 })
-
-const DISPUTE_RESOLUTION_TARGETS = ['active', 'completed', 'failed'] as const
-type DisputeResolutionTarget = (typeof DISPUTE_RESOLUTION_TARGETS)[number]
 
 const isDisputeResolutionTarget = (value: unknown): value is DisputeResolutionTarget =>
   typeof value === 'string' && (DISPUTE_RESOLUTION_TARGETS as readonly string[]).includes(value)
@@ -465,7 +509,7 @@ vaultsRouter.post('/:id/resolve-dispute', authenticate, requireAdmin, requireVal
     return
   }
 
-  updateAnalyticsSummary()
+  updateAnalyticsSummary(undefined, result.createdAt)
   res.status(200).json({ message: 'Vault dispute resolved', id: req.params.id, status: target })
 })
 
@@ -487,9 +531,11 @@ vaultsRouter.get('/user/:address', authenticate, requireScopes(ApiScope.ReadVaul
     actor.role === UserRole.ADMIN ||
     actor.role === 'ADMIN' ||
     actor.role?.toUpperCase() === 'ADMIN'
+  // Self is derived from verified JWT claims or an API key bound to the user;
+  // the client-supplied x-wallet-address header never grants access.
   const isSelf =
-    actor.userId === address ||
-    actor.walletAddress === address ||
+    req.user?.userId === address ||
+    req.user?.walletAddress === address ||
     req.apiKeyAuth?.userId === address
 
   if (!isAdmin && !isSelf) {

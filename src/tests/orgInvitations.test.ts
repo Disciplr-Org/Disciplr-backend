@@ -70,6 +70,7 @@ jest.unstable_mockModule('../services/notifications/factory.js', async () => ({
 }))
 
 jest.unstable_mockModule('../services/membership.js', async () => ({
+  listUserOrganizations: jest.fn(),
   listOrgMemberships: jest.fn(),
   createMembership: jest.fn().mockResolvedValue({ role: 'member' }),
   removeMembership: jest.fn(),

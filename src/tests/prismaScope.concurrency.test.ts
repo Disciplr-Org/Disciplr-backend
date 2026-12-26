@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 import { jest, describe, it, expect } from '@jest/globals'
 
 // 1. Mock the global prisma singleton before importing prismaScope

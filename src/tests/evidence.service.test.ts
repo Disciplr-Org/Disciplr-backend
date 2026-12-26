@@ -16,7 +16,9 @@ describe('evidence service', () => {
   })
 
   test('validates AWS v4 signed object-storage URL expiry', () => {
-    const url = 'https://s3.example.com/object.txt?X-Amz-Date=20260527T000000Z&X-Amz-Expires=3600&X-Amz-Signature=abc'
+    // Build X-Amz-Date relative to "now" so the URL is always still valid.
+    const amzDate = new Date(Date.now() - 60_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+    const url = `https://s3.example.com/object.txt?X-Amz-Date=${amzDate}&X-Amz-Expires=3600&X-Amz-Signature=abc`
     const expiry = validateSignedObjectStorageUrl(url)
     expect(expiry.getTime()).toBeGreaterThan(Date.now())
   })

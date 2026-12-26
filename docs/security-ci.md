@@ -46,9 +46,9 @@ To confirm the gate catches real leaks, create a scratch branch and add a dummy 
 
 ```bash
 git checkout -b scratch/gitleaks-smoke
-printf '%s\n' 'const LEAKED = "DUMMY_GITLEAKS_SMOKE_TEST_ONLY_NOT_A_REAL_SECRET"' > src/leak-smoke.ts
+printf '%s\n' 'const LEAKED = "DUMMY_GITLEAKS_SMOKE_TEST_ONLY_NOT_A_REAL_SECRET"' > ./leak-smoke.ts
 gitleaks detect --source . --config .gitleaks.toml --no-git
-rm -f src/leak-smoke.ts
+rm -f ./leak-smoke.ts
 ```
 
 Expected: non-zero exit if gitleaks matches the planted value (provider-shaped keys are more reliably detected).

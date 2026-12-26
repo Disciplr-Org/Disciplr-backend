@@ -7,10 +7,12 @@ import { UserRole } from '../types/user.js'
 import { randomUUID } from 'node:crypto'
 import { AppError } from '../middleware/errorHandler.js'
 import { recordSession, revokeAllUserSessions } from './session.js'
-import * as bcrypt from 'bcryptjs'
+import { getStepUpStore, STEP_UP_SESSION_PREFIX } from './stepUpStore.js'
+import { verifyAssertion, verifyRegistrationAttestation } from './webauthn.js'
 
 const STEP_UP_TTL_SECONDS = 5 * 60
-const STEP_UP_NONCES = new Map<string, { userId: string; action?: string; expiresAt: number; used: boolean }>()
+const WEB_AUTHN_REGISTRATION_ACTION = 'webauthn-register'
+const WEB_AUTHN_REGISTRATION_PREFIX = 'reg_'
 const BREACHED_PASSWORDS_ENV = 'AUTH_BREACHED_PASSWORDS'
 const BREACHED_PASSWORDS_ENABLED_ENV = 'AUTH_BREACHED_PASSWORDS_ENABLED'
 
@@ -124,19 +126,66 @@ export class AuthService {
         }
     }
 
-    static async changePassword(userId: string, newPassword: string) {
+    static async changePassword(
+        userId: string,
+        currentPassword: string,
+        newPassword: string,
+        options: { keepJti?: string } = {},
+    ) {
+        if (currentPassword === newPassword) {
+            throw AppError.badRequest('New password must be different from current password')
+        }
+
         const prisma = getPrisma()
         const user = await prisma.user.findUnique({ where: { id: userId } })
         if (!user) {
-            throw new Error('User not found')
+            throw AppError.unauthorized('Invalid current password')
+        }
+
+        const hashToCheck = user.passwordHash ?? DUMMY_PASSWORD_HASH
+        const isCurrentValid = await comparePassword(currentPassword, hashToCheck)
+        if (!isCurrentValid) {
+            throw AppError.unauthorized('Invalid current password')
         }
 
         await this.ensurePasswordIsAllowed(newPassword, { userId, email: user.email })
         const hashedPassword = await hashPassword(newPassword)
-        const updatedUser = await prisma.user.update({
-            where: { id: userId },
-            data: { passwordHash: hashedPassword },
+        const now = new Date()
+
+        const updatedUser = await prisma.$transaction(async (tx: any) => {
+            const updated = await tx.user.update({
+                where: { id: userId },
+                data: { passwordHash: hashedPassword },
+            })
+
+            await tx.refreshToken.updateMany({
+                where: { userId, revokedAt: null },
+                data: { revokedAt: now },
+            })
+
+            if (options.keepJti) {
+                await tx.$executeRaw`
+                    UPDATE "sessions"
+                    SET "revoked_at" = ${now}
+                    WHERE "user_id" = ${userId}
+                      AND "revoked_at" IS NULL
+                      AND "jti" <> ${options.keepJti}
+                `
+            } else {
+                await tx.$executeRaw`
+                    UPDATE "sessions"
+                    SET "revoked_at" = ${now}
+                    WHERE "user_id" = ${userId}
+                      AND "revoked_at" IS NULL
+                `
+            }
+
+            return updated
         })
+
+        await this.emitSecurityAudit('auth.password_changed', 'user', userId, {
+            keptCurrentSession: Boolean(options.keepJti),
+        }, userId)
 
         return { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role }
     }
@@ -224,9 +273,8 @@ export class AuthService {
     }
 
     static async refresh(token: string) {
-        let payload: any
         try {
-            payload = verifyRefreshToken(token, getEnv())
+            verifyRefreshToken(token, getEnv())
         } catch {
             throw new AppError(401, 'UNAUTHORIZED' as any, 'Invalid refresh token')
         }
@@ -362,47 +410,171 @@ export class AuthService {
 
     static async issueStepUpChallenge(userId: string, action?: string) {
         const nonce = randomUUID()
-        const expiresAt = Date.now() + STEP_UP_TTL_SECONDS * 1000
-        STEP_UP_NONCES.set(nonce, { userId, action, expiresAt, used: false })
+        const expiresAt = new Date(Date.now() + STEP_UP_TTL_SECONDS * 1000)
+        await getStepUpStore().issue(nonce, userId, expiresAt, action)
 
         return {
             nonce,
-            expiresAt,
+            expiresAt: expiresAt.getTime(),
             ttlSeconds: STEP_UP_TTL_SECONDS,
             challenge: 'webauthn-step-up',
         }
     }
 
     static async recordStepUpAssertion(nonce: string, userId: string) {
-        const entry = STEP_UP_NONCES.get(nonce)
-        if (!entry || entry.used || entry.expiresAt < Date.now() || entry.userId !== userId) {
-            return false
-        }
+        return (await getStepUpStore().consume(nonce, { userId })) !== null
+    }
 
-        entry.used = true
-        STEP_UP_NONCES.delete(nonce)
-        return true
+    /**
+     * Mint a single-use step-up session bound to a user and (optionally) an action.
+     * Session ids carry a prefix so a raw challenge nonce can never be replayed as
+     * a step-up session.
+     */
+    static async issueStepUpSession(userId: string, action?: string) {
+        const sessionId = `${STEP_UP_SESSION_PREFIX}${randomUUID()}`
+        const expiresAt = new Date(Date.now() + STEP_UP_TTL_SECONDS * 1000)
+        await getStepUpStore().issue(sessionId, userId, expiresAt, action)
+
+        return {
+            sessionId,
+            expiresAt: expiresAt.getTime(),
+            ttlSeconds: STEP_UP_TTL_SECONDS,
+        }
     }
 
     static async validateStepUpSession(sessionId: string, maxAgeSeconds = STEP_UP_TTL_SECONDS, action?: string) {
-        const entry = STEP_UP_NONCES.get(sessionId)
-        if (!entry || entry.used || entry.expiresAt < Date.now()) {
+        if (!sessionId || !sessionId.startsWith(STEP_UP_SESSION_PREFIX)) {
             return null
         }
+        const entry = await getStepUpStore().consume(sessionId, {
+            maxRemainingAgeMs: maxAgeSeconds * 1000,
+            action,
+        })
+        return entry ? { userId: entry.userId, sessionId } : null
+    }
 
-        const maxAgeMs = maxAgeSeconds * 1000
-        const isFresh = entry.expiresAt - Date.now() <= maxAgeMs
-        if (!isFresh) {
-            return null
+    static async getWebAuthnCredential(credentialId: string) {
+        const rows = await getPrisma().$queryRaw<
+            { user_id: string; credential_id: string; public_key: string; counter: number }[]
+        >`
+            SELECT "user_id", "credential_id", "public_key", "counter"
+            FROM "webauthn_credentials"
+            WHERE "credential_id" = ${credentialId}
+            LIMIT 1
+        `
+
+        const row = rows[0]
+        if (!row) return null
+
+        return {
+            userId: row.user_id,
+            credentialId: row.credential_id ?? credentialId,
+            publicKey: row.public_key,
+            counter: Number(row.counter),
         }
+    }
 
-        if (action && entry.action && entry.action !== action) {
-            return null
+    static async verifyStepUpAssertion(input: {
+        nonce: string
+        userId: string
+        credentialId: string
+        clientDataJSON: string
+        authenticatorData: string
+        signature: string
+    }): Promise<{ stepUpSessionId: string | null }> {
+        try {
+            const { nonce, userId, credentialId, clientDataJSON, authenticatorData, signature } = input
+            if (!nonce || !userId || !credentialId || !clientDataJSON || !authenticatorData || !signature) {
+                return { stepUpSessionId: null }
+            }
+
+            // Challenge and session ids live in separate namespaces.
+            if (
+                nonce.startsWith(STEP_UP_SESSION_PREFIX) ||
+                nonce.startsWith(WEB_AUTHN_REGISTRATION_PREFIX)
+            ) {
+                return { stepUpSessionId: null }
+            }
+
+            const credential = await AuthService.getWebAuthnCredential(credentialId)
+            if (!credential || credential.userId !== userId) {
+                return { stepUpSessionId: null }
+            }
+
+            const verified = verifyAssertion({
+                publicKey: credential.publicKey,
+                authenticatorData,
+                clientDataJSON,
+                signature,
+                expectedNonce: nonce,
+                expectedType: 'webauthn.get',
+            })
+
+            // Consume the one-time challenge and recover its action binding.
+            const challenge = await getStepUpStore().consume(nonce, { userId })
+            if (!challenge) {
+                return { stepUpSessionId: null }
+            }
+
+            // Reject counter regressions through the existing credential logic.
+            await AuthService.verifyWebAuthnAssertion(credentialId, verified.authenticatorData.signCount)
+
+            const session = await AuthService.issueStepUpSession(userId, challenge.action)
+            return { stepUpSessionId: session.sessionId }
+        } catch {
+            return { stepUpSessionId: null }
         }
+    }
 
-        entry.used = true
-        STEP_UP_NONCES.delete(sessionId)
-        return { userId: entry.userId, sessionId }
+    static async issueWebAuthnRegistrationChallenge(userId: string) {
+        const nonce = `${WEB_AUTHN_REGISTRATION_PREFIX}${randomUUID()}`
+        const expiresAt = new Date(Date.now() + STEP_UP_TTL_SECONDS * 1000)
+        await getStepUpStore().issue(nonce, userId, expiresAt, WEB_AUTHN_REGISTRATION_ACTION)
+
+        return {
+            nonce,
+            challenge: nonce,
+            expiresAt: expiresAt.getTime(),
+            ttlSeconds: STEP_UP_TTL_SECONDS,
+        }
+    }
+
+    static async verifyWebAuthnRegistration(input: {
+        nonce: string
+        userId: string
+        credentialId?: string
+        clientDataJSON: string
+        attestationObject: string
+    }): Promise<{ registered: boolean; credentialId: string | null }> {
+        try {
+            const { nonce, userId, credentialId, clientDataJSON, attestationObject } = input
+            if (!nonce || !userId || !clientDataJSON || !attestationObject) {
+                return { registered: false, credentialId: null }
+            }
+            if (!nonce.startsWith(WEB_AUTHN_REGISTRATION_PREFIX)) {
+                return { registered: false, credentialId: null }
+            }
+
+            const verified = verifyRegistrationAttestation({
+                clientDataJSON,
+                attestationObject,
+                expectedNonce: nonce,
+                ...(credentialId ? { credentialId } : {}),
+            })
+
+            const challenge = await getStepUpStore().consume(nonce, {
+                userId,
+                action: WEB_AUTHN_REGISTRATION_ACTION,
+            })
+            if (!challenge) {
+                return { registered: false, credentialId: null }
+            }
+
+            await AuthService.registerWebAuthnCredential(userId, verified.credentialId, verified.publicKey)
+            return { registered: true, credentialId: verified.credentialId }
+        } catch {
+            return { registered: false, credentialId: null }
+        }
     }
 
     static async registerWebAuthnCredential(userId: string, credentialId: string, publicKey: string) {

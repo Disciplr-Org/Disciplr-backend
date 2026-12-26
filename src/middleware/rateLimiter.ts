@@ -165,7 +165,7 @@ export const createAccountLoginLimiter = () => {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     skipSuccessfulRequests: true, // Only failed login attempts count
-    handler: (req, res, _next, options) => {
+    handler: (req, res, _next, _options) => {
       logRateLimitBreached(req)
       const resetTime = (req as Request & { rateLimit?: RateLimitInfo }).rateLimit?.resetTime
       if (resetTime) {
@@ -184,7 +184,11 @@ export const createAccountLoginLimiter = () => {
       if (typeof email === 'string') {
         return `account:${email.trim().toLowerCase()}`
       }
-      // Fallback: if no email, use IP so the limiter still functions
+      const userId = (req as Request & { user?: { userId?: string } }).user?.userId
+      if (typeof userId === 'string' && userId.length > 0) {
+        return `account-user:${userId}`
+      }
+      // Fallback: if no email or authenticated user, use IP so the limiter still functions
       return `account-unknown:${normalizeIp(req)}`
     },
   })

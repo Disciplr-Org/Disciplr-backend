@@ -102,4 +102,4 @@ Example response:
 
 - Unauthenticated requests return `401`.
 - Cross-user read, archive, and list access is blocked.
-- Pagination and sorting behavior is covered by `src/tests/notification.test.ts`.
+- Service behavior is covered by `src/tests/notification.service.test.ts` (no standalone notification route test file currently exists).

@@ -28,6 +28,7 @@ export interface ApiKeyRecord {
   scopes: ApiScope[]
   createdAt: string
   revokedAt: string | null
+  expiresAt?: string | null
   lastUsedAt?: string | null
   requestCount?: number
   lastIp?: string | null
@@ -40,6 +41,7 @@ export interface ApiKeyRecord {
 export interface JWTPayload {
   userId: string
   role: UserRole
+  walletAddress?: string
   email?: string
   jti?: string
   isEnterprise?: boolean

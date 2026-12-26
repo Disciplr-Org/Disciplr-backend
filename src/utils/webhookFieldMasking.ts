@@ -1,4 +1,4 @@
-import { maskPii, isPrivacySensitiveField, sanitizePrivacyPayload } from './privacy.js'
+import { sanitizePrivacyPayload } from './privacy.js'
 
 export type FieldPolicyMode = 'default' | 'allowlist' | 'denylist'
 
@@ -55,43 +55,6 @@ export function parseFieldPolicy(value: unknown, subscriberId?: string): FieldPo
 }
 
 /**
- * Gets a nested value from an object using dot notation.
- * Example: getNestedValue({ vault: { id: '123' } }, 'vault.id') => '123'
- */
-function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
-  const parts = path.split('.')
-  let current: unknown = obj
-
-  for (const part of parts) {
-    if (current === null || current === undefined || typeof current !== 'object') {
-      return undefined
-    }
-    current = (current as Record<string, unknown>)[part]
-  }
-
-  return current
-}
-
-/**
- * Sets a nested value in an object using dot notation.
- * Creates intermediate objects as needed.
- */
-function setNestedValue(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = path.split('.')
-  let current = obj
-
-  for (let i = 0; i < parts.length - 1; i++) {
-    const part = parts[i]
-    if (!(part in current) || typeof current[part] !== 'object' || current[part] === null) {
-      current[part] = {}
-    }
-    current = current[part] as Record<string, unknown>
-  }
-
-  current[parts[parts.length - 1]] = value
-}
-
-/**
  * Checks if a field path matches an allowlist/denylist pattern.
  * Supports exact matches and two wildcard conventions:
  *  - Trailing '.*' (e.g. 'vault.*') matches the prefix itself as well as any
@@ -136,48 +99,6 @@ function shouldIncludeField(field: string, policy: FieldPolicy): boolean {
     default:
       return true
   }
-}
-
-/**
- * Recursively collects all field paths from an object.
- *
- * Array-valued fields are descended into with an *indexed* path convention:
- * `milestones` becomes `milestones`, `milestones.0`, `milestones.0.title`,
- * `milestones.1`, `milestones.1.title`, ... Each indexed element's leaf
- * properties are emitted so that allowlist/denylist patterns using
- * `milestones.*.evidenceUrl` (or the equivalent indexed pattern) can match
- * the array's sub-fields.
- */
-function collectFieldPaths(obj: unknown, prefix = ''): string[] {
-  const paths: string[] = []
-
-  if (obj === null || obj === undefined || typeof obj !== 'object') {
-    return paths
-  }
-
-  if (Array.isArray(obj)) {
-    obj.forEach((item, index) => {
-      const itemPath = prefix ? `${prefix}.${index}` : String(index)
-      paths.push(itemPath)
-
-      if (item !== null && typeof item === 'object') {
-        paths.push(...collectFieldPaths(item, itemPath))
-      }
-    })
-    return paths
-  }
-
-  for (const key of Object.keys(obj)) {
-    const fullPath = prefix ? `${prefix}.${key}` : key
-    paths.push(fullPath)
-
-    const value = (obj as Record<string, unknown>)[key]
-    if (value !== null && typeof value === 'object') {
-      paths.push(...collectFieldPaths(value, fullPath))
-    }
-  }
-
-  return paths
 }
 
 /**

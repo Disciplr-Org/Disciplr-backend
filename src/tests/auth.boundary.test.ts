@@ -1,4 +1,4 @@
-import { jest, describe, it, expect, beforeEach } from '@jest/globals'
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import express from 'express'
 import request from 'supertest'
 import { UserRole } from '../types/user.js'
@@ -39,7 +39,11 @@ const mockPrisma = {
     }),
     update: jest.fn(async ({ where, data, select }: { where: { id: string }; data: Partial<PersistedUser>; select?: Record<string, boolean> }) => {
       const existing = mockUsers.get(where.id)
-      if (!existing) throw new Error('User not found')
+      if (!existing) {
+        const error = new Error('User not found')
+        ;(error as any).code = 'P2025'
+        throw error
+      }
       const updated: PersistedUser = { ...existing, ...data }
       mockUsers.set(where.id, updated)
       return cloneSelectedUser(updated, select)
@@ -67,6 +71,14 @@ const mockAuthService = {
   issueStepUpChallenge: jest.fn(async () => ({ nonce: 'nonce', expiresAt: Date.now(), ttlSeconds: 300, challenge: 'webauthn-step-up' })),
   recordStepUpAssertion: jest.fn(async () => true),
   registerWebAuthnCredential: jest.fn(async () => ({})),
+  verifyStepUpAssertion: jest.fn(async (): Promise<{ stepUpSessionId: string | null }> => ({ stepUpSessionId: 'stepup_session' })),
+  issueWebAuthnRegistrationChallenge: jest.fn(async () => ({
+    nonce: 'reg_nonce',
+    challenge: 'reg_nonce',
+    expiresAt: Date.now(),
+    ttlSeconds: 300,
+  })),
+  verifyWebAuthnRegistration: jest.fn(async (): Promise<{ registered: boolean; credentialId: string | null }> => ({ registered: true, credentialId: 'credential-id-1234567890' })),
   validateStepUpSession: jest.fn(),
 }
 
@@ -110,6 +122,8 @@ const buildApp = () => {
 const ADMIN_ID = '99999999-9999-4999-9999-999999999999'
 const TARGET_ID = '22222222-2222-4222-8222-222222222222'
 
+const originalMockLoginEnv = process.env.ENABLE_MOCK_LOGIN
+
 beforeEach(() => {
   mockUsers.clear()
   mockUsers.set(ADMIN_ID, {
@@ -129,9 +143,18 @@ beforeEach(() => {
   process.env.NODE_ENV = 'test'
 })
 
+afterEach(() => {
+  if (originalMockLoginEnv !== undefined) {
+    process.env.ENABLE_MOCK_LOGIN = originalMockLoginEnv
+  } else {
+    delete process.env.ENABLE_MOCK_LOGIN
+  }
+})
+
 describe('mock userId-only login boundary', () => {
   it('is disabled in production', async () => {
     process.env.NODE_ENV = 'production'
+    process.env.ENABLE_MOCK_LOGIN = 'true'
     const app = buildApp()
     const res = await request(app)
       .post('/api/auth/login')
@@ -140,8 +163,8 @@ describe('mock userId-only login boundary', () => {
     expect(res.body.error.code).toBe('FORBIDDEN')
   })
 
-  // TODO(drips-wave): re-enable — expects 400 but route now returns 403 (mock login boundary changed)
-  it.skip('is rejected for malformed userId in non-production', async () => {
+  it('is rejected for malformed userId in non-production', async () => {
+    process.env.ENABLE_MOCK_LOGIN = 'true'
     const app = buildApp()
     const res = await request(app)
       .post('/api/auth/login')
@@ -150,8 +173,8 @@ describe('mock userId-only login boundary', () => {
     expect(res.body.error.code).toBe('VALIDATION_ERROR')
   })
 
-  // TODO(drips-wave): re-enable — expects 400 but route now returns 403 (mock login boundary changed)
-  it.skip('is allowed for a valid userId outside production', async () => {
+  it('is allowed for a valid userId outside production', async () => {
+    process.env.ENABLE_MOCK_LOGIN = 'true'
     const app = buildApp()
     const res = await request(app)
       .post('/api/auth/login')
@@ -164,6 +187,16 @@ describe('mock userId-only login boundary', () => {
     // A real signed JWT, not the old opaque `mock-token-<id>` string.
     expect(res.body.token).not.toMatch(/^mock-token-/)
     expect(res.body.token.split('.')).toHaveLength(3)
+  })
+
+  it('is disabled when ENABLE_MOCK_LOGIN is unset in non-production', async () => {
+    delete process.env.ENABLE_MOCK_LOGIN
+    const app = buildApp()
+    const res = await request(app)
+      .post('/api/auth/login')
+      .send({ userId: TARGET_ID })
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('FORBIDDEN')
   })
 })
 
@@ -193,7 +226,15 @@ describe('POST /api/auth/webauthn/assert boundary validation', () => {
   const validBody = {
     nonce: 'c0a6e0e8-4f5e-4a9c-9f4e-111111111111',
     credentialId: 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_ab',
-    publicKey: 'pqBWFZ9cm42yJYtI2+KRemoiXmpQHrpv4/Hg0E/DRvo',
+    clientDataJSON: Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: 'c0a6e0e8-4f5e-4a9c-9f4e-111111111111',
+        origin: 'http://localhost:3000',
+      }),
+    ).toString('base64url'),
+    authenticatorData: 'AAAA',
+    signature: 'AAAA',
   }
 
   it('rejects a non-UUID nonce', async () => {
@@ -232,22 +273,43 @@ describe('POST /api/auth/webauthn/assert boundary validation', () => {
     const res = await request(app)
       .post('/api/auth/webauthn/assert')
       .set('x-test-user-id', ADMIN_ID)
-      .send({ ...validBody, publicKey: 'A'.repeat(9000) })
+      .send({ ...validBody, signature: 'A'.repeat(9000) })
     expect(res.status).toBe(413)
   })
 
-  it('accepts a well-formed assertion and registers the credential', async () => {
-    jest.mocked(mockAuthService.recordStepUpAssertion).mockResolvedValue(true)
-    jest.mocked(mockAuthService.registerWebAuthnCredential).mockResolvedValue({} as any)
+  it('accepts a well-formed assertion and verifies it without registering', async () => {
+    jest.mocked(mockAuthService.verifyStepUpAssertion).mockResolvedValue({
+      stepUpSessionId: 'stepup_session',
+    })
     const app = buildApp()
     const res = await request(app)
       .post('/api/auth/webauthn/assert')
       .set('x-test-user-id', ADMIN_ID)
       .send(validBody)
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ success: true })
-    expect(mockAuthService.recordStepUpAssertion).toHaveBeenCalledWith(validBody.nonce, ADMIN_ID)
-    expect(mockAuthService.registerWebAuthnCredential).toHaveBeenCalledWith(ADMIN_ID, validBody.credentialId, validBody.publicKey)
+    expect(res.body).toEqual({ success: true, stepUpSessionId: 'stepup_session' })
+    expect(mockAuthService.verifyStepUpAssertion).toHaveBeenCalledWith({
+      nonce: validBody.nonce,
+      userId: ADMIN_ID,
+      credentialId: validBody.credentialId,
+      clientDataJSON: validBody.clientDataJSON,
+      authenticatorData: validBody.authenticatorData,
+      signature: validBody.signature,
+    })
+    expect(mockAuthService.registerWebAuthnCredential).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when the assertion credential is not registered', async () => {
+    jest.mocked(mockAuthService.verifyStepUpAssertion).mockResolvedValue({
+      stepUpSessionId: null,
+    })
+    const app = buildApp()
+    const res = await request(app)
+      .post('/api/auth/webauthn/assert')
+      .set('x-test-user-id', ADMIN_ID)
+      .send(validBody)
+    expect(res.status).toBe(401)
+    expect(res.body.error.code).toBe('UNAUTHORIZED')
   })
 })
 

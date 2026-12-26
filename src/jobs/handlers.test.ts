@@ -19,7 +19,12 @@ type SettlementOperation = {
 type Submission = { status: string; txHash?: string; error?: string }
 
 const cleanupExpiredSessions = jest.fn<(batchSize: number) => Promise<number>>()
+const updateAnalyticsSummary = jest.fn<() => Promise<void>>()
+const invalidate = jest.fn<(key: string, orgId?: string) => Promise<void>>()
+const invalidatePrefix = jest.fn<(prefix: string, orgId?: string) => Promise<void>>()
 const purgeSoftDeletedVaults = jest.fn<(organizationId: string, batchSize?: number) => Promise<number>>()
+const purgeProcessedOutbox = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
+const purgeDeliveryAttempts = jest.fn<(options?: { batchSize?: number }) => Promise<number>>()
 const relayOutboxBatch = jest.fn<(batchSize?: number) => Promise<number>>()
 const submitSlash = jest.fn<(vaultId: string, milestoneId: string | null) => Promise<{ submission: Submission }>>()
 const markSettlementSubmitted = jest.fn<(id: string, txHash: string, trx: unknown) => Promise<void>>()
@@ -51,9 +56,36 @@ const builder = {
 }
 const trx = jest.fn<(table: string) => typeof builder>(() => builder)
 const transaction = jest.fn(async (callback: (t: typeof trx) => Promise<void>) => callback(trx))
+const vaultQuery = {
+  select: jest.fn(),
+  where: jest.fn(),
+  first: jest.fn<() => Promise<{ organization_id: string | null } | undefined>>(),
+}
+const db = Object.assign(jest.fn(() => vaultQuery), { transaction })
 
-jest.unstable_mockModule('../services/session.js', () => ({ cleanupExpiredSessions }))
-jest.unstable_mockModule('../services/retention.js', () => ({ purgeSoftDeletedVaults }))
+vaultQuery.select.mockReturnValue(vaultQuery)
+vaultQuery.where.mockReturnValue(vaultQuery)
+
+jest.unstable_mockModule('../services/session.js', () => ({
+  cleanupExpiredSessions,
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
+  revokeSession: jest.fn(),
+  revokeAllUserSessions: jest.fn(),
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
+}))
+jest.unstable_mockModule('../services/stepUpStore.js', () => ({
+  cleanupExpiredStepUpNonces: jest.fn(async () => 0),
+  getStepUpStore: jest.fn(),
+  setStepUpStore: jest.fn(),
+}))
+jest.unstable_mockModule('../services/retention.js', () => ({
+  purgeSoftDeletedVaults,
+  purgeProcessedOutbox,
+  purgeDeliveryAttempts,
+}))
 jest.unstable_mockModule('../services/outboxRelay.js', () => ({ relayOutboxBatch }))
 jest.unstable_mockModule('../services/soroban.js', () => ({ submitSlash }))
 jest.unstable_mockModule('../services/settlementOperations.js', () => ({
@@ -62,7 +94,7 @@ jest.unstable_mockModule('../services/settlementOperations.js', () => ({
   recordSettlementAttemptFailure,
 }))
 jest.unstable_mockModule('../services/transactionETL.js', () => ({ TransactionETLService }))
-jest.unstable_mockModule('../db/index.js', () => ({ default: { transaction } }))
+jest.unstable_mockModule('../db/index.js', () => ({ default: db }))
 
 // Imported by handlers.ts but not exercised by the handlers under test.
 jest.unstable_mockModule('../services/notifications/factory.js', () => ({}))
@@ -75,7 +107,11 @@ jest.unstable_mockModule('../services/vaultExpiry.service.js', () => ({
   processDeferredReminders: jest.fn(),
 }))
 jest.unstable_mockModule('../lib/audit-logs.js', () => ({ createAuditLog: jest.fn() }))
-jest.unstable_mockModule('../services/analytics.service.js', () => ({ renderOrgAnalyticsSnapshot: jest.fn() }))
+jest.unstable_mockModule('../services/analytics.service.js', () => ({
+  renderOrgAnalyticsSnapshot: jest.fn(),
+  updateAnalyticsSummary,
+}))
+jest.unstable_mockModule('../lib/cache.js', () => ({ invalidate, invalidatePrefix }))
 jest.unstable_mockModule('../services/analyticsReports.js', () => ({
   saveOrgReport: jest.fn(),
   getAllOrgIds: jest.fn(),
@@ -141,7 +177,13 @@ describe('createDefaultJobHandlers', () => {
     markSettlementSubmitted.mockResolvedValue(undefined)
     confirmSettlementOperation.mockResolvedValue(undefined)
     recordSettlementAttemptFailure.mockImplementation(async (_id, code) => ({ attemptCount: 1, failureCode: code }))
+    purgeProcessedOutbox.mockResolvedValue(0)
+    purgeDeliveryAttempts.mockResolvedValue(0)
     TransactionETLService.mockImplementation(() => ({ reconcileVaults }))
+    updateAnalyticsSummary.mockReset().mockResolvedValue(undefined)
+    invalidate.mockReset().mockResolvedValue(undefined)
+    invalidatePrefix.mockReset().mockResolvedValue(undefined)
+    vaultQuery.first.mockReset().mockResolvedValue({ organization_id: null })
   })
 
   afterEach(() => {
@@ -207,7 +249,7 @@ describe('createDefaultJobHandlers', () => {
       await run('sessions.cleanup', { batchSize: 250 })
 
       expect(cleanupExpiredSessions).toHaveBeenCalledWith(250)
-      expect(loggedLines(logSpy)).toEqual(['[jobs:sessions.cleanup] deleted=7 batchSize=250 attempt=2'])
+      expect(loggedLines(logSpy)).toEqual(['[jobs:sessions.cleanup] deleted=7 deletedStepUpNonces=0 batchSize=250 attempt=2'])
     })
 
     it('defaults to a batch of 1000', async () => {
@@ -224,14 +266,60 @@ describe('createDefaultJobHandlers', () => {
     })
   })
 
+  describe('analytics.recompute', () => {
+    it('recomputes global analytics and reports the work', async () => {
+      await run('analytics.recompute', { scope: 'global' })
+
+      expect(updateAnalyticsSummary).toHaveBeenCalledTimes(1)
+      expect(loggedLines(logSpy)[0]).toMatch(
+        /^\[jobs:analytics\.recompute\] scope=global recomputed=1 invalidations=1 duration_ms=\d+ reason=unspecified attempt=2$/,
+      )
+    })
+
+    it('invalidates vault and organization analytics caches', async () => {
+      vaultQuery.first.mockResolvedValue({ organization_id: 'org-1' })
+
+      await run('analytics.recompute', { scope: 'vault', entityId: 'vault-1' })
+
+      expect(db).toHaveBeenCalledWith('vaults')
+      expect(invalidate).toHaveBeenNthCalledWith(1, 'vault:vault-1', 'org-1')
+      expect(invalidate).toHaveBeenNthCalledWith(2, 'vault:vault-1:org')
+      expect(invalidatePrefix).toHaveBeenCalledWith('analytics:', 'org-1')
+      expect(invalidate).toHaveBeenNthCalledWith(3, 'analytics:overall')
+      expect(loggedLines(logSpy)[0]).toMatch(
+        /^\[jobs:analytics\.recompute\] scope=vault entity=vault-1 invalidations=4 duration_ms=\d+ reason=unspecified attempt=2$/,
+      )
+    })
+
+    it('fails validation when vault scope has no entity ID', async () => {
+      await expect(run('analytics.recompute', { scope: 'vault' })).rejects.toThrow(
+        'entityId is required for vault scope',
+      )
+
+      expect(invalidate).not.toHaveBeenCalled()
+    })
+
+    it('fails explicitly for unsupported user scope', async () => {
+      await expect(run('analytics.recompute', { scope: 'user', entityId: 'user-1' })).rejects.toThrow(
+        'not supported',
+      )
+    })
+  })
+
   describe('retention.purge', () => {
-    it('purges soft-deleted vaults for the organization', async () => {
+    it('purges soft-deleted vaults and operational tables for the organization', async () => {
       purgeSoftDeletedVaults.mockResolvedValue(3)
+      purgeProcessedOutbox.mockResolvedValue(4)
+      purgeDeliveryAttempts.mockResolvedValue(5)
 
       await run('retention.purge', { organizationId: 'org-1', batchSize: 25 })
 
       expect(purgeSoftDeletedVaults).toHaveBeenCalledWith('org-1', 25)
-      expect(loggedLines(logSpy)).toEqual(['[jobs:retention.purge] purged=3 attempt=2'])
+      expect(purgeProcessedOutbox).toHaveBeenCalledWith({ batchSize: 25 })
+      expect(purgeDeliveryAttempts).toHaveBeenCalledWith({ batchSize: 25 })
+      expect(loggedLines(logSpy)).toEqual([
+        '[jobs:retention.purge] purged=3 deletedOutbox=4 deletedDeliveryAttempts=5 attempt=2',
+      ])
     })
 
     it('leaves the batch size to the service when the payload has none', async () => {
@@ -240,6 +328,8 @@ describe('createDefaultJobHandlers', () => {
       await run('retention.purge', { organizationId: 'org-2' })
 
       expect(purgeSoftDeletedVaults).toHaveBeenCalledWith('org-2', undefined)
+      expect(purgeProcessedOutbox).toHaveBeenCalledWith({ batchSize: undefined })
+      expect(purgeDeliveryAttempts).toHaveBeenCalledWith({ batchSize: undefined })
     })
   })
 

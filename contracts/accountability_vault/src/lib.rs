@@ -423,10 +423,8 @@ impl AccountabilityVault {
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_created"), vault_id),
-            amount,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_created"), vault_id), amount);
         Ok(())
     }
 
@@ -467,10 +465,8 @@ impl AccountabilityVault {
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_staked"), vault_id),
-            vault.staked,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_staked"), vault_id), vault.staked);
         Ok(())
     }
 
@@ -529,10 +525,8 @@ impl AccountabilityVault {
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_staked"), vault_id),
-            vault.staked,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_staked"), vault_id), vault.staked);
         Ok(())
     }
 
@@ -565,7 +559,7 @@ impl AccountabilityVault {
         }
 
         let is_verifier = vault.verifiers.iter().any(|v| v == caller);
-        let is_oracle = vault.oracle.as_ref().map(|o| o == &caller).unwrap_or(false);
+        let is_oracle = vault.oracle.as_ref().is_some_and(|o| o == &caller);
         if !is_verifier && !is_oracle {
             return Err(Error::Unauthorized);
         }
@@ -633,7 +627,12 @@ impl AccountabilityVault {
             symbol_short!("verifier")
         };
         env.events().publish(
-            (Symbol::new(&env, "milestone_checked_in"), vault_id, caller, source),
+            (
+                Symbol::new(&env, "milestone_checked_in"),
+                vault_id,
+                caller,
+                source,
+            ),
             (milestone_index, evidence_hash, milestone.verified),
         );
         Ok(())
@@ -777,7 +776,7 @@ impl AccountabilityVault {
 
         // CEI: 4. External interactions - pay verified milestones to success, remainder to failure
         let client = token::Client::new(&env, &token_addr);
-        
+
         if verified_unreleased > 0 {
             client.transfer(
                 &env.current_contract_address(),
@@ -796,10 +795,8 @@ impl AccountabilityVault {
                 &failure_destination,
                 &slashed,
             );
-            env.events().publish(
-                (Symbol::new(&env, "vault_slashed"), vault_id),
-                slashed,
-            );
+            env.events()
+                .publish((Symbol::new(&env, "vault_slashed"), vault_id), slashed);
         }
 
         Ok(())
@@ -860,10 +857,8 @@ impl AccountabilityVault {
             &released,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_completed"), vault_id),
-            released,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_completed"), vault_id), released);
         Ok(())
     }
 
@@ -988,10 +983,8 @@ impl AccountabilityVault {
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_cancelled"), vault_id),
-            0i128,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_cancelled"), vault_id), 0i128);
         Ok(())
     }
 
@@ -1042,10 +1035,8 @@ impl AccountabilityVault {
             &refunded,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_withdrawn"), vault_id),
-            refunded,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_withdrawn"), vault_id), refunded);
         Ok(())
     }
 
@@ -1082,10 +1073,8 @@ impl AccountabilityVault {
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "vault_disputed"), vault_id),
-            (),
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_disputed"), vault_id), ());
         Ok(())
     }
 
@@ -1159,10 +1148,8 @@ impl AccountabilityVault {
         let key = DataKey::Vault(vault_id.clone());
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
-        env.events().publish(
-            (Symbol::new(&env, "vault_paused"), vault_id),
-            true,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_paused"), vault_id), true);
         Ok(())
     }
 
@@ -1181,10 +1168,8 @@ impl AccountabilityVault {
         let key = DataKey::Vault(vault_id.clone());
         env.storage().persistent().set(&key, &vault);
         Self::extend_ttl(&env, &key);
-        env.events().publish(
-            (Symbol::new(&env, "vault_unpaused"), vault_id),
-            false,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "vault_unpaused"), vault_id), false);
         Ok(())
     }
 
@@ -1193,6 +1178,31 @@ impl AccountabilityVault {
         Self::load(&env, &vault_id)
     }
 
+    /// Returns the indices of milestones that have not yet been verified, in ascending order.
+    ///
+    /// Used by the keeper job (`src/jobs/handlers.ts`) to determine slash targets without
+    /// loading and filtering the full vault client-side. Returns an empty `Vec` when all
+    /// milestones are verified. Returns `Error::NotInitialized` for unknown vault IDs.
+    ///
+    /// This function is read-only: it does not write to storage. The TTL bump performed
+    /// by `Self::load` is the only storage access.
+    pub fn get_unverified_milestone_indices(
+        env: Env,
+        vault_id: String,
+    ) -> Result<Vec<u32>, Error> {
+        let vault = Self::load(&env, &vault_id)?;
+        let mut indices = Vec::new(&env);
+        for i in 0..vault.milestones.len() {
+            let m = vault
+                .milestones
+                .get(i)
+                .ok_or(Error::MilestoneIndexOutOfRange)?;
+            if !m.verified {
+                indices.push_back(i);
+            }
+        }
+        Ok(indices)
+    }
 
     /// Disputes a previously verified milestone within the vault's configured `dispute_window`.
     ///

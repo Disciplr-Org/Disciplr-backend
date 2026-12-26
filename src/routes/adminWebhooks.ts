@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express'
 import { authenticate } from '../middleware/auth.js'
 import { requireAdmin } from '../middleware/rbac.js'
-import { UserRole } from '../types/user.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { db } from '../db/knex.js'
 import { replayForVault } from '../services/outboxRelay.js'
@@ -24,7 +23,7 @@ import {
   MAX_REPLAY_BATCH_SIZE,
 } from '../services/outboxRelay.js'
 import { isPaused, pauseDelivery, resumeDelivery } from '../services/pauseStore.js'
-import { isValidFieldPolicy, FieldPolicy } from '../utils/webhookFieldMasking.js'
+import { isValidFieldPolicy } from '../utils/webhookFieldMasking.js'
 
 export const adminWebhooksRouter = Router()
 

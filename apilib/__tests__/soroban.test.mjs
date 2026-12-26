@@ -16,13 +16,14 @@ const jestCompat = isJest ? (await import('@jest/globals')).jest : {
     return mock
   },
 }
-const { toStroops, createVaultArgs, stakeArgs, buildCreateVaultTx, verifySignedTx, submitAndWait, decodeContractError, OnchainError, buildInvocationArgs, expectedArgs, CONTRACT_ERRORS } = sorobanModule
+const { toStroops, createVaultArgs, stakeArgs, buildCreateVaultTx, buildExtendDeadlineTx, verifySignedTx, submitAndWait, decodeContractError, OnchainError, buildInvocationArgs, expectedArgs, CONTRACT_ERRORS } = sorobanModule
 
-const sdk = createRequire(import.meta.url)('@stellar/stellar-sdk')
-const { Keypair, Account, Contract, TransactionBuilder, StrKey, scValToNative, xdr } = sdk
+const sdk = createRequire(import.meta.url)('stellar-sdk-v14')
+const { Keypair, Account, Address, Contract, TransactionBuilder, StrKey, scValToNative, authorizeInvocation, xdr } = sdk
 
 const PASS = 'Test SDF Network ; September 2015'
 const creatorKp = Keypair.random()
+const verifierKp = Keypair.random()
 const cfg = {
   networkPassphrase: PASS,
   contractId: StrKey.encodeContract(Buffer.alloc(32, 1)),
@@ -30,7 +31,7 @@ const cfg = {
 }
 const creator = creatorKp.publicKey()
 const vault = {
-  id: 'vault-abc123', creator, verifier: Keypair.random().publicKey(),
+  id: 'vault-abc123', creator, verifier: verifierKp.publicKey(),
   successDestination: creator, failureDestination: Keypair.random().publicKey(),
   amount: '1.5', endDate: '2030-01-01T00:00:00.000Z',
   milestones: [
@@ -124,6 +125,15 @@ describe('buildInvocationArgs', () => {
     expect(a[1].switch().name).toBe('scvAddress')
     expect(scValToNative(a[1])).toBe(creator)
   })
+  it('encodes extend_deadline with vaultId, creator and a u64 timestamp', () => {
+    const newEndTimestamp = 1_893_456_000n
+    const a = buildInvocationArgs('extend_deadline', { vaultId: vault.id, creator, newEndTimestamp })
+    expect(a).toHaveLength(3)
+    expect(scValToNative(a[0])).toBe(vault.id)
+    expect(scValToNative(a[1])).toBe(creator)
+    expect(a[2].switch().name).toBe('scvU64')
+    expect(scValToNative(a[2])).toBe(newEndTimestamp)
+  })
   it('rejects an invalid G-address before any RPC call', () => {
     expect(() => buildInvocationArgs('claim', { vaultId: vault.id, caller: 'not-an-address' })).toThrow(OnchainError)
     expect(() => buildInvocationArgs('withdraw', { vaultId: vault.id, creator: 'GINVALID' })).toThrow(OnchainError)
@@ -161,6 +171,18 @@ describe('invocation building and signing model', () => {
     expect(server.prepareTransaction.mock.calls).toHaveLength(1)
   })
 
+  it('builds an unsigned extend_deadline invocation with a u64 timestamp', async () => {
+    const server = mockServer()
+    const newEndDate = '2030-02-01T00:00:00.000Z'
+    const out = await buildExtendDeadlineTx(server, cfg, vault, { newEndDate })
+    const tx = TransactionBuilder.fromXDR(out.xdr, PASS)
+    const inv = tx.operations[0].func.invokeContract()
+    expect(out.operation).toBe('extend_deadline')
+    expect(inv.functionName().toString()).toBe('extend_deadline')
+    expect(scValToNative(inv.args()[2])).toBe(BigInt(Date.parse(newEndDate) / 1000))
+    expect(tx.signatures).toHaveLength(0)
+  })
+
   it('expectedArgs matches the create_vault and stake encoders', () => {
     const encode = (args) => args.map((a) => a.toXDR('base64'))
     expect(encode(expectedArgs('create_vault', vault, cfg))).toEqual(encode(createVaultArgs(vault, cfg.tokenId)))
@@ -183,12 +205,49 @@ describe('invocation building and signing model', () => {
 
 describe('verifySignedTx', () => {
   const good = () => signedTx('create_vault', createVaultArgs(vault, cfg.tokenId))
+  const extendedEndTimestamp = BigInt(Date.parse('2030-02-01T00:00:00.000Z') / 1000)
+  const signedExtendDeadline = async (authSigner, credentialAddress) => {
+    const args = buildInvocationArgs('extend_deadline', {
+      vaultId: vault.id,
+      creator: vault.creator,
+      newEndTimestamp: extendedEndTimestamp,
+    })
+    const tx = new TransactionBuilder(new Account(vault.creator, '1'), { fee: '100', networkPassphrase: PASS })
+      .addOperation(new Contract(cfg.contractId).call('extend_deadline', ...args))
+      .setTimeout(300).build()
+    const invocation = tx.operations[0].func.invokeContract()
+    const root = new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invocation),
+      subInvocations: [],
+    })
+    const authEntry = await authorizeInvocation(authSigner, 100, root, undefined, PASS)
+    if (credentialAddress) authEntry.credentials().address().address(new Address(credentialAddress).toScAddress())
+    tx.operations[0].auth = [authEntry]
+    tx.sign(creatorKp)
+    return tx.toXDR()
+  }
+
   it('accepts the exact invocation and returns its hash', () => {
     const { hash } = verifySignedTx(good(), vault, 'create_vault', cfg)
     expect(hash).toMatch(/^[0-9a-f]{64}$/)
   })
   it('accepts stake', () => {
     expect(() => verifySignedTx(signedTx('stake', stakeArgs(vault)), vault, 'stake', cfg)).not.toThrow()
+  })
+  it('requires a verifier authorization entry signed for extend_deadline', async () => {
+    const params = { newEndTimestamp: extendedEndTimestamp }
+    const valid = await signedExtendDeadline(verifierKp)
+    expect(() => verifySignedTx(valid, vault, 'extend_deadline', cfg, params, [vault.verifier])).not.toThrow()
+
+    const noAuth = signedTx('extend_deadline', buildInvocationArgs('extend_deadline', {
+      vaultId: vault.id,
+      creator: vault.creator,
+      newEndTimestamp: extendedEndTimestamp,
+    }))
+    expect(() => verifySignedTx(noAuth, vault, 'extend_deadline', cfg, params, [vault.verifier])).toThrow(/No valid Soroban authorization/)
+
+    const wrongSigner = await signedExtendDeadline(Keypair.random(), vault.verifier)
+    expect(() => verifySignedTx(wrongSigner, vault, 'extend_deadline', cfg, params, [vault.verifier])).toThrow(/No valid Soroban authorization/)
   })
   it('rejects a different contract', () => {
     const x = signedTx('create_vault', createVaultArgs(vault, cfg.tokenId), { contractId: StrKey.encodeContract(Buffer.alloc(32, 9)) })

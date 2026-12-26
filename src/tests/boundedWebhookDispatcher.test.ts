@@ -11,6 +11,8 @@
  *    transient failure recovery with fake timers, and fatal dispatch error resilience
  */
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
+import express from 'express'
+import request from 'supertest'
 import { URL } from 'node:url'
 import { setImmediate } from 'node:timers'
 import type { WebhookSubscriber, WebhookDeliveryPayload } from '../services/webhooks.js'
@@ -43,6 +45,7 @@ const mockRecordBreakerFailure = jest.fn<(id: string, config: BreakerConfig) => 
 const mockGetCircuitBreakerConfig = jest.fn<() => BreakerConfig>()
 const mockDeadLetter =
   jest.fn<(id: string, payload: WebhookDeliveryPayload, reason: string, attempts: number) => Promise<void>>()
+const mockGetBreakerStatesForMetrics = jest.fn<() => Promise<{ closed: number; open: number; halfOpen: number }>>()
 const mockBuildVersionedPayload =
   jest.fn<(sub: WebhookSubscriber, payload: WebhookDeliveryPayload) => string>()
 const mockSignPayload = jest.fn<(secret: string, body: string) => string>()
@@ -57,6 +60,7 @@ jest.unstable_mockModule('../services/webhooks.js', () => ({
   deadLetter: mockDeadLetter,
   buildVersionedPayload: mockBuildVersionedPayload,
   signPayload: mockSignPayload,
+  getBreakerStatesForMetrics: mockGetBreakerStatesForMetrics,
 }))
 
 class MockEgressBlockedError extends Error {
@@ -91,13 +95,28 @@ jest.unstable_mockModule('../observability/tracing.js', () => ({
   getTracer: () => ({ withSpan: mockWithSpan }),
 }))
 
-const mockGaugeSet = jest.fn<(value: number) => void>()
-jest.unstable_mockModule('prom-client', () => ({
-  Gauge: jest.fn(() => ({ set: mockGaugeSet })),
+// Dependencies pulled in by the scrape-time metrics router. The route itself
+// and prom-client run for real so the scraped gauge output is verified.
+jest.unstable_mockModule('../db/index.js', () => ({
+  db: () => ({
+    where: () => ({
+      orderBy: () => ({
+        first: async () => null,
+      }),
+    }),
+  }),
+  pool: {},
 }))
-jest.unstable_mockModule('../routes/metrics.js', () => ({
-  metricsRegistry: {},
+jest.unstable_mockModule('../services/monitor.js', () => ({
+  getLatestListenerLag: () => undefined,
 }))
+jest.unstable_mockModule('../jobs/system.js', () => ({
+  BackgroundJobSystem: class {},
+}))
+
+// Run the singleton with concurrency 1 so a second enqueue is guaranteed to
+// wait in the queue when the first delivery is still in flight.
+process.env.WEBHOOK_MAX_CONCURRENCY = '1'
 
 // Dynamic import after mocks are installed
 const {
@@ -105,6 +124,7 @@ const {
   WEBHOOK_MAX_CONCURRENCY,
   webhookDispatcher,
 } = await import('../services/boundedWebhookDispatcher.js')
+const { metricsRouter } = await import('../routes/metrics.js')
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -175,6 +195,7 @@ describe('BoundedWebhookDispatcher', () => {
     mockRecordBreakerSuccess.mockResolvedValue(undefined)
     mockRecordBreakerFailure.mockResolvedValue(undefined)
     mockDeadLetter.mockResolvedValue(undefined)
+    mockGetBreakerStatesForMetrics.mockResolvedValue({ closed: 0, open: 0, halfOpen: 0 })
     mockBuildVersionedPayload.mockImplementation(
       (_sub: WebhookSubscriber, payload: WebhookDeliveryPayload) => JSON.stringify(payload),
     )
@@ -236,7 +257,33 @@ describe('BoundedWebhookDispatcher', () => {
     })
   })
 
-  // ── Happy path ────────────────────────────────────────────────────────────
+    // ── Metrics scrape ────────────────────────────────────────────────────────
+
+  describe('metrics scrape', () => {
+    it('reports live queue depth on /api/metrics after two enqueues with concurrency 1', async () => {
+      const deferred = createDeferred<{ statusCode: number; headers: Record<string, string> }>()
+      mockFetchPinnedTarget.mockReturnValueOnce(deferred.promise)
+
+      const sub = makeSubscriber('sub-metrics')
+      webhookDispatcher.enqueue(sub, makePayload('evt-metrics-1'))
+      webhookDispatcher.enqueue(sub, makePayload('evt-metrics-2'))
+
+      expect(webhookDispatcher.getInFlight()).toBe(1)
+      expect(webhookDispatcher.getQueueDepth()).toBe(1)
+
+      const metricsApp = express()
+      metricsApp.use('/api/metrics', metricsRouter)
+      const res = await request(metricsApp).get('/api/metrics')
+
+      expect(res.status).toBe(200)
+      expect(res.text).toMatch(/^disciplr_webhook_dispatch_queue_depth 1$/m)
+      expect(res.text).toMatch(/^disciplr_webhook_dispatch_in_flight 1$/m)
+
+      deferred.resolve({ statusCode: 200, headers: {} })
+    })
+  })
+
+  // ── Happy path ──────────────────────────────────────────────────────────
 
   describe('happy path delivery', () => {
     it('delivers signed payload with expected headers and records breaker success', async () => {

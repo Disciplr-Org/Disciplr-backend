@@ -13,6 +13,9 @@ const mockAuthService: Record<string, AsyncMock> = {
   issueStepUpChallenge: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   recordStepUpAssertion: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   registerWebAuthnCredential: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+  verifyStepUpAssertion: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+  issueWebAuthnRegistrationChallenge: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+  verifyWebAuthnRegistration: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
 }
 
 const mockPrismaUser = {
@@ -77,12 +80,19 @@ jest.unstable_mockModule('../middleware/stepUp.js', () => ({
 }))
 
 jest.unstable_mockModule('../services/session.js', () => ({
+  recordSession: jest.fn(),
+  validateSession: jest.fn(),
   revokeSession: mockRevokeSession,
   revokeAllUserSessions: mockRevokeAllUserSessions,
+  forceRevokeUserSessions: jest.fn(),
+  rotateSession: jest.fn(),
+  enforceSessionLimit: jest.fn(),
+  cleanupExpiredSessions: jest.fn(),
 }))
 
 jest.unstable_mockModule('../middleware/rateLimiter.js', () => ({
   authRateLimiter: mockAuthRateLimiter,
+  accountLoginLimiter: mockAuthRateLimiter,
 }))
 
 const { authRouter } = await import('./auth.js')
@@ -153,9 +163,19 @@ describe('authRouter request validation and route handlers', () => {
     })
 
     it('returns 400 when userId-only login has a non-UUID userId', async () => {
-      const res = await request(app)
-        .post('/api/auth/login')
-        .send({ userId: 'not-a-uuid' })
+      // Mock (userId-only) login is opt-in; without the flag the route
+      // returns 403 before validation runs.
+      const previous = process.env.ENABLE_MOCK_LOGIN
+      process.env.ENABLE_MOCK_LOGIN = 'true'
+      let res
+      try {
+        res = await request(app)
+          .post('/api/auth/login')
+          .send({ userId: 'not-a-uuid' })
+      } finally {
+        if (previous === undefined) delete process.env.ENABLE_MOCK_LOGIN
+        else process.env.ENABLE_MOCK_LOGIN = previous
+      }
 
       expect(res.status).toBe(400)
       expect(mockPrisma.user.update).not.toHaveBeenCalled()
@@ -236,51 +256,124 @@ describe('authRouter request validation and route handlers', () => {
   })
 
   describe('POST /api/auth/webauthn/assert', () => {
+    const validAssertionBody = {
+      nonce: '22222222-2222-4222-8222-222222222222',
+      credentialId: 'valid_credential_id_1234',
+      clientDataJSON: Buffer.from(
+        JSON.stringify({
+          type: 'webauthn.get',
+          challenge: '22222222-2222-4222-8222-222222222222',
+          origin: 'http://localhost:3000',
+        }),
+      ).toString('base64url'),
+      authenticatorData: 'authenticator-data',
+      signature: 'signature-bytes',
+    }
+
     it('returns 400 when required WebAuthn fields are missing', async () => {
       const res = await request(app)
         .post('/api/auth/webauthn/assert')
         .send({ nonce: '22222222-2222-4222-8222-222222222222' })
 
       expect(res.status).toBe(400)
-      expect(mockAuthService.recordStepUpAssertion).not.toHaveBeenCalled()
+      expect(mockAuthService.verifyStepUpAssertion).not.toHaveBeenCalled()
     })
 
     it('returns 400 when nonce is not a valid UUID', async () => {
       const res = await request(app)
         .post('/api/auth/webauthn/assert')
-        .send({
-          nonce: 'not-a-uuid',
-          credentialId: 'valid_credential_id_1234',
-          publicKey: 'public-key-material',
-        })
+        .send({ ...validAssertionBody, nonce: 'not-a-uuid' })
 
       expect(res.status).toBe(400)
-      expect(mockAuthService.recordStepUpAssertion).not.toHaveBeenCalled()
+      expect(mockAuthService.verifyStepUpAssertion).not.toHaveBeenCalled()
     })
 
-    it('records assertion and registers credential for valid payload', async () => {
-      mockAuthService.recordStepUpAssertion.mockResolvedValue(true)
-      mockAuthService.registerWebAuthnCredential.mockResolvedValue(undefined)
+    it('verifies a valid assertion and returns a step-up session', async () => {
+      mockAuthService.verifyStepUpAssertion.mockResolvedValue({
+        stepUpSessionId: 'stepup_session_1',
+      })
 
       const res = await request(app)
         .post('/api/auth/webauthn/assert')
-        .send({
-          nonce: '22222222-2222-4222-8222-222222222222',
-          credentialId: 'valid_credential_id_1234',
-          publicKey: 'public-key-material',
-        })
+        .send(validAssertionBody)
 
       expect(res.status).toBe(200)
-      expect(res.body).toEqual({ success: true })
-      expect(mockAuthService.recordStepUpAssertion).toHaveBeenCalledWith(
-        '22222222-2222-4222-8222-222222222222',
+      expect(res.body).toEqual({ success: true, stepUpSessionId: 'stepup_session_1' })
+      expect(mockAuthService.verifyStepUpAssertion).toHaveBeenCalledWith({
+        nonce: validAssertionBody.nonce,
+        userId: '11111111-1111-4111-8111-111111111111',
+        credentialId: validAssertionBody.credentialId,
+        clientDataJSON: validAssertionBody.clientDataJSON,
+        authenticatorData: validAssertionBody.authenticatorData,
+        signature: validAssertionBody.signature,
+      })
+      expect(mockAuthService.registerWebAuthnCredential).not.toHaveBeenCalled()
+    })
+
+    it('returns 401 when the credential is not registered or verification fails', async () => {
+      mockAuthService.verifyStepUpAssertion.mockResolvedValue({ stepUpSessionId: null })
+
+      const res = await request(app)
+        .post('/api/auth/webauthn/assert')
+        .send(validAssertionBody)
+
+      expect(res.status).toBe(401)
+    })
+  })
+
+  describe('POST /api/auth/webauthn/register', () => {
+    it('issues a registration challenge', async () => {
+      mockAuthService.issueWebAuthnRegistrationChallenge.mockResolvedValue({
+        nonce: 'reg_nonce',
+        challenge: 'reg_nonce',
+        expiresAt: Date.now(),
+        ttlSeconds: 300,
+      })
+
+      const res = await request(app)
+        .post('/api/auth/webauthn/register/challenge')
+
+      expect(res.status).toBe(200)
+      expect(res.body.nonce).toBe('reg_nonce')
+      expect(mockAuthService.issueWebAuthnRegistrationChallenge).toHaveBeenCalledWith(
         '11111111-1111-4111-8111-111111111111',
       )
-      expect(mockAuthService.registerWebAuthnCredential).toHaveBeenCalledWith(
-        '11111111-1111-4111-8111-111111111111',
-        'valid_credential_id_1234',
-        'public-key-material',
-      )
+    })
+
+    it('verifies the attestation and returns the credential id', async () => {
+      mockAuthService.verifyWebAuthnRegistration.mockResolvedValue({
+        registered: true,
+        credentialId: 'credential-id-1234567890',
+      })
+
+      const res = await request(app)
+        .post('/api/auth/webauthn/register')
+        .send({
+          nonce: 'reg_nonce',
+          credentialId: 'credential-id-1234567890',
+          clientDataJSON: 'client-data',
+          attestationObject: 'attestation-object',
+        })
+
+      expect(res.status).toBe(201)
+      expect(res.body).toEqual({ success: true, credentialId: 'credential-id-1234567890' })
+    })
+
+    it('returns 400 for an invalid attestation', async () => {
+      mockAuthService.verifyWebAuthnRegistration.mockResolvedValue({
+        registered: false,
+        credentialId: null,
+      })
+
+      const res = await request(app)
+        .post('/api/auth/webauthn/register')
+        .send({
+          nonce: 'reg_nonce',
+          clientDataJSON: 'client-data',
+          attestationObject: 'attestation-object',
+        })
+
+      expect(res.status).toBe(400)
     })
   })
 

@@ -134,6 +134,13 @@
             "result": "Result<Vault, Error>"
         },
         {
+            "name": "get_unverified_milestone_indices",
+            "params": [
+                "String"
+            ],
+            "result": "Result<Vec<u32>, Error>"
+        },
+        {
             "name": "dispute_milestone",
             "params": [
                 "String",
