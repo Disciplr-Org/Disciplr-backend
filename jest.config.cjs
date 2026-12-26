@@ -5,8 +5,9 @@ module.exports = {
   moduleNameMapper: {
     "^(\\.{1,2}/.*)\\.js$": "$1",
     "^@prisma/client$": "<rootDir>/src/tests/__mocks__/prisma.ts",
-    // pnpm hoists mime@2.x but send@0.19.2 (Express) needs mime@1.x (charsets/lookup)
-    // while superagent (supertest) needs mime@2.x (getType). Use a shim with both APIs.
+    // mime@2.x is hoisted at the root while send@0.19.2 (Express) needs mime@1.x
+    // (charsets/lookup) and superagent (supertest) needs mime@2.x (getType).
+    // Use a shim that exposes both APIs.
     "^mime$": "<rootDir>/src/tests/__mocks__/mime.cjs",
   },
   transform: {
