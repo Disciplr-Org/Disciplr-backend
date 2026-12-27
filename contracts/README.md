@@ -117,6 +117,43 @@ If you need to update this budget as the contract grows:
 2. Update the default value in `contracts/build-size-check.sh`
 3. Push the changes to update the CI limit.
 
+## Fuzzing
+
+The `accountability_vault` crate includes a standalone `cargo-fuzz` harness
+(`contracts/accountability_vault/fuzz/`) targeting `create_vault` to verify
+that arbitrary inputs return `Ok(())` or a typed `Error` without panicking.
+It pins `soroban-sdk = "=23.0.1"` with `features = ["testutils"]` to match
+the workspace manifest.
+
+### Prerequisites
+
+- Rust nightly toolchain (`rustup toolchain install nightly`)
+- `cargo-fuzz` (`cargo install cargo-fuzz`)
+- Linux, macOS, or WSL (libFuzzer requires LLVM/clang sanitizer support)
+
+### Build & Run
+
+```bash
+cd contracts/accountability_vault
+
+# Build the fuzz target
+cargo +nightly fuzz build create_vault
+
+# Run the fuzzer for 30 seconds against the seeded corpus
+cargo +nightly fuzz run create_vault -- -max_total_time=30
+
+# Minimize the corpus after collecting new interesting inputs
+cargo +nightly fuzz cmin create_vault
+```
+
+Committed seed inputs live in `contracts/accountability_vault/fuzz/corpus/create_vault/`.
+Generated `fuzz/artifacts/` and `fuzz/coverage/` directories are gitignored.
+
+> Note: `soroban-env-host 23.0.1` specifies an open-ended `ed25519-dalek >= 2.0.0`
+> bound. If a fresh `fuzz/Cargo.lock` resolves `ed25519-dalek 3.x` and fails to
+> compile `soroban-env-host`, pin it to match `contracts/Cargo.lock`:
+> `cargo update -p ed25519-dalek@3.0.0 --precise 2.2.0` (from `fuzz/`).
+
 ## Backend integration
 
 These rules are enforced through boundary and idempotency tests in `contracts/accountability_vault/src/test.rs`.
