@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import client from 'prom-client';
 import { transitionOperation, isTerminal } from './observabilityState.js';
+import { register } from './metricsRegistry.js';
 
 // ── Core RED metrics ─────────────────────────────────────────────────────────
 
@@ -8,6 +9,7 @@ export const httpRequestsTotal = new client.Counter({
   name: 'http_requests_total',
   help: 'Total number of HTTP requests handled.',
   labelNames: ['method', 'route', 'status_class'],
+  registers: [register],
 });
 
 export const httpRequestDurationSeconds = new client.Histogram({
@@ -15,6 +17,7 @@ export const httpRequestDurationSeconds = new client.Histogram({
   help: 'Duration of HTTP requests in seconds.',
   labelNames: ['method', 'route', 'status_class'],
   buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  registers: [register],
 });
 
 // ── Actionable diagnostics ───────────────────────────────────────────────────
@@ -27,6 +30,7 @@ export const httpRequestsInFlight = new client.Gauge({
   name: 'http_requests_in_flight',
   help: 'Number of HTTP requests currently being processed.',
   labelNames: ['method'],
+  registers: [register],
 });
 
 /**
@@ -37,6 +41,7 @@ export const httpErrorsTotal = new client.Counter({
   name: 'http_errors_total',
   help: 'Total number of HTTP requests that resulted in a 4xx or 5xx response.',
   labelNames: ['method', 'route', 'status_class'],
+  registers: [register],
 });
 
 /**
@@ -47,6 +52,7 @@ export const httpSlowRequestsTotal = new client.Counter({
   name: 'http_slow_requests_total',
   help: 'Total number of HTTP requests exceeding the slow-request threshold.',
   labelNames: ['method', 'route'],
+  registers: [register],
 });
 
 // ── Bounds ────────────────────────────────────────────────────────────────────

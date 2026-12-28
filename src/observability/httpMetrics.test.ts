@@ -1,6 +1,7 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import type { Request, Response, NextFunction } from 'express'
 import client from 'prom-client'
+import { register } from './metricsRegistry.js'
 import {
   recordMetricsDirectly,
   httpMetricsMiddleware,
@@ -242,5 +243,24 @@ describe('httpMetricsMiddleware', () => {
     httpMetricsMiddleware(req as Request, res as unknown as Response, next)
     res.emit('finish')
     expect(incSpy).toHaveBeenCalledWith(expect.objectContaining({ status_class: '2xx', method: 'GET' }))
+  })
+
+  it('exposes recorded requests through the shared registry', async () => {
+    const req = {
+      path: '/api/registry-test',
+      method: 'GET',
+      baseUrl: '/api',
+      route: { path: '/registry-test' },
+    } as unknown as Request
+    const res = makeRes(200)
+    const next = jest.fn() as jest.MockedFunction<NextFunction>
+
+    httpMetricsMiddleware(req, res as unknown as Response, next)
+    res.emit('finish')
+
+    const metrics = await register.metrics()
+    expect(metrics).toContain(
+      'http_requests_total{method="GET",route="/api/registry-test",status_class="2xx"}',
+    )
   })
 })
