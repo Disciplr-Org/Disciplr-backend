@@ -10,6 +10,10 @@ export type EventType =
   | 'milestone_validated'
   | 'settlement_summary'
   | 'deadline_extended'
+  | 'vault_disputed'
+  | 'vault_dispute_resolved'
+  | 'milestone_disputed'
+  | 'verified_released'
 
 // Parsed Event Interface
 export interface ParsedEvent {
@@ -23,6 +27,8 @@ export interface ParsedEvent {
     | MilestoneEventPayload
     | ValidationEventPayload
     | DeadlineExtendedEventPayload
+    | MilestoneDisputedEventPayload
+    | VerifiedReleasedEventPayload
 }
 
 // Event Payload Interfaces
@@ -34,7 +40,7 @@ export interface VaultEventPayload {
   endTimestamp?: Date
   successDestination?: string
   failureDestination?: string
-  status?: 'active' | 'completed' | 'failed' | 'cancelled'
+  status?: 'active' | 'completed' | 'failed' | 'cancelled' | 'disputed'
 }
 
 export interface MilestoneEventPayload {
@@ -73,6 +79,27 @@ export interface SettlementSummaryEventPayload {
   slashedAmount: string
   verifiedCount: number
   finalStatus: 'completed' | 'slashed'
+}
+
+/**
+ * Emitted by `dispute_milestone` in the accountability_vault contract.
+ * `milestoneIndex` is the on-chain milestone index, which maps to
+ * `milestones.sort_order`; `approvalsCleared` is the number of approvals the
+ * contract reset.
+ */
+export interface MilestoneDisputedEventPayload {
+  vaultId: string
+  milestoneIndex: number
+  approvalsCleared?: number
+}
+
+/**
+ * Emitted by `slash_on_miss` before slashing when verified but unclaimed
+ * milestones are paid out to the success destination.
+ */
+export interface VerifiedReleasedEventPayload {
+  vaultId: string
+  releasedAmount: string
 }
 
 // Database Entity Interfaces

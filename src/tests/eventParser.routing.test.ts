@@ -1,11 +1,20 @@
 import { describe, expect, it } from '@jest/globals'
 import { nativeToScVal } from '@stellar/stellar-sdk'
 import { parseHorizonEvent } from '../services/eventParser.js'
-import { createRawHorizonEvent, mockDeadlineExtendedEvent } from './fixtures/horizonEvents.js'
+import {
+  createRawHorizonEvent,
+  mockDeadlineExtendedEvent,
+  createRawMilestoneDisputedEvent,
+  createRawVaultDisputeResolvedEvent,
+  createRawVaultDisputedEvent,
+  createRawVerifiedReleasedEvent
+} from './fixtures/horizonEvents.js'
 import type {
   DeadlineExtendedEventPayload,
+  MilestoneDisputedEventPayload,
   ValidationEventPayload,
   VaultEventPayload,
+  VerifiedReleasedEventPayload,
 } from '../types/horizonSync.js'
 
 const VAULT_ID = '550e8400-e29b-41d4-a716-446655440100'
@@ -168,5 +177,40 @@ describe('eventParser deterministic routing and validation', () => {
       error: 'Failed to parse payload for event type: vault_created',
       details: { eventType: 'vault_created' }
     })
+  })
+
+  it('parses contract dispute and verified-release topics with nativeToScVal payloads', () => {
+    const disputed = parseHorizonEvent(createRawVaultDisputedEvent(VAULT_ID))
+    expect(disputed.success).toBe(true)
+    if (disputed.success) {
+      expect(disputed.event.eventType).toBe('vault_disputed')
+      expect(disputed.event.payload).toMatchObject({ vaultId: VAULT_ID, status: 'disputed' })
+    }
+
+    const resolved = parseHorizonEvent(createRawVaultDisputeResolvedEvent(VAULT_ID, 'active'))
+    expect(resolved.success).toBe(true)
+    if (resolved.success) {
+      expect(resolved.event.eventType).toBe('vault_dispute_resolved')
+      expect((resolved.event.payload as VaultEventPayload).status).toBe('active')
+    }
+
+    const milestone = parseHorizonEvent(createRawMilestoneDisputedEvent(VAULT_ID, 1, 2))
+    expect(milestone.success).toBe(true)
+    if (milestone.success) {
+      expect(milestone.event.eventType).toBe('milestone_disputed')
+      const payload = milestone.event.payload as MilestoneDisputedEventPayload
+      expect(payload.vaultId).toBe(VAULT_ID)
+      expect(payload.milestoneIndex).toBe(1)
+      expect(payload.approvalsCleared).toBe(2)
+    }
+
+    const released = parseHorizonEvent(createRawVerifiedReleasedEvent(VAULT_ID, 250_000_000n))
+    expect(released.success).toBe(true)
+    if (released.success) {
+      expect(released.event.eventType).toBe('verified_released')
+      const payload = released.event.payload as VerifiedReleasedEventPayload
+      expect(payload.vaultId).toBe(VAULT_ID)
+      expect(payload.releasedAmount).toBe('250000000')
+    }
   })
 })

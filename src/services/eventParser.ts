@@ -6,7 +6,9 @@ import {
   VaultEventPayload, 
   MilestoneEventPayload, 
   ValidationEventPayload,
-  DeadlineExtendedEventPayload
+  DeadlineExtendedEventPayload,
+  MilestoneDisputedEventPayload,
+  VerifiedReleasedEventPayload
 } from '../types/horizonSync.js'
 
 type DecodedPayload = Record<string, unknown>
@@ -439,6 +441,195 @@ function parseValidationPayload(xdrData: string): ValidationEventPayload | null 
 }
 
 /**
+ * Maps the on-chain `VaultStatus` discriminant carried by
+ * `vault_dispute_resolved` to the status string stored in `vaults`.
+ * 1 = Active, 2 = Completed, 3 = Failed (see lib.rs `enum VaultStatus`).
+ */
+const DISPUTE_RESOLUTION_STATUSES: Record<number, VaultEventPayload['status']> = {
+  1: 'active',
+  2: 'completed',
+  3: 'failed'
+}
+
+/** Returns a non-empty string topic at the given index, if present. */
+function readTopicString(topics: string[], index: number): string | undefined {
+  const value = topics[index]
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+/**
+ * Parses a `vault_disputed` event. The contract publishes
+ * `(Symbol("vault_disputed"), vault_id)` with `()` as data, so the vault id
+ * comes from topic[1].
+ */
+function parseVaultDisputedPayload(topics: string[]): VaultEventPayload | null {
+  const vaultId = readTopicString(topics, 1)
+  if (!vaultId || !isValidVaultId(vaultId)) {
+    console.error('Vault disputed validation error: Missing or invalid vaultId field')
+    return null
+  }
+  return { vaultId, status: 'disputed' }
+}
+
+/**
+ * Parses a `vault_dispute_resolved` event. The contract publishes
+ * `(Symbol("vault_dispute_resolved"), vault_id)` with the resolved
+ * `VaultStatus` discriminant (`target as u32`) as data.
+ */
+function parseVaultDisputeResolvedPayload(
+  xdrData: string,
+  topics: string[]
+): VaultEventPayload | null {
+  const decoded = decodePayloadRecord(xdrData)
+  let nativeVal: unknown = decoded
+  if (!nativeVal) {
+    try {
+      nativeVal = scValToNative(xdr.ScVal.fromXDR(xdrData, 'base64'))
+    } catch (error) {
+      console.error('Error parsing vault_dispute_resolved payload XDR:', error)
+      return null
+    }
+  }
+
+  let vaultId = readTopicString(topics, 1)
+  let status: VaultEventPayload['status'] | undefined
+
+  if (typeof nativeVal === 'number' || typeof nativeVal === 'bigint') {
+    status = DISPUTE_RESOLUTION_STATUSES[Number(nativeVal)]
+  } else if (nativeVal && typeof nativeVal === 'object' && !Array.isArray(nativeVal)) {
+    const record = nativeVal as DecodedPayload
+    vaultId = vaultId ??
+      readStringField(record, 'vaultId') ??
+      readStringField(record, 'vault_id')
+    const rawStatus = record.status ?? record.target
+    if (typeof rawStatus === 'number' || typeof rawStatus === 'bigint') {
+      status = DISPUTE_RESOLUTION_STATUSES[Number(rawStatus)]
+    } else if (typeof rawStatus === 'string') {
+      status = rawStatus as VaultEventPayload['status']
+    }
+  } else {
+    return null
+  }
+
+  if (!vaultId || !isValidVaultId(vaultId)) {
+    console.error('Vault dispute resolved validation error: Missing or invalid vaultId field')
+    return null
+  }
+  if (!status || !['active', 'completed', 'failed'].includes(status)) {
+    console.error(`Vault dispute resolved validation error: Invalid resolution status: ${status}`)
+    return null
+  }
+  return { vaultId, status }
+}
+
+/**
+ * Parses a `milestone_disputed` event. The contract publishes
+ * `(Symbol("milestone_disputed"), vault_id)` with `(index, cleared_count)` as
+ * data.
+ */
+function parseMilestoneDisputedPayload(
+  xdrData: string,
+  topics: string[]
+): MilestoneDisputedEventPayload | null {
+  const decoded = decodePayloadRecord(xdrData)
+  let nativeVal: unknown = decoded
+  if (!nativeVal) {
+    try {
+      nativeVal = scValToNative(xdr.ScVal.fromXDR(xdrData, 'base64'))
+    } catch (error) {
+      console.error('Error parsing milestone_disputed payload XDR:', error)
+      return null
+    }
+  }
+
+  let vaultId = readTopicString(topics, 1)
+  let indexRaw: unknown
+  let clearedRaw: unknown
+
+  if (Array.isArray(nativeVal)) {
+    indexRaw = nativeVal[0]
+    clearedRaw = nativeVal[1]
+  } else if (nativeVal && typeof nativeVal === 'object') {
+    const record = nativeVal as DecodedPayload
+    vaultId = vaultId ??
+      readStringField(record, 'vaultId') ??
+      readStringField(record, 'vault_id')
+    indexRaw = record.milestoneIndex ?? record.milestone_index ?? record.index
+    clearedRaw = record.approvalsCleared ?? record.approvals_cleared ??
+      record.clearedCount ?? record.cleared_count
+  } else {
+    return null
+  }
+
+  const milestoneIndex = indexRaw == null ? Number.NaN : Number(indexRaw)
+  const approvalsCleared = clearedRaw == null ? undefined : Number(clearedRaw)
+  if (!vaultId || !isValidVaultId(vaultId)) {
+    console.error('Milestone disputed validation error: Missing or invalid vaultId field')
+    return null
+  }
+  if (!Number.isInteger(milestoneIndex) || milestoneIndex < 0) {
+    console.error('Milestone disputed validation error: Invalid milestoneIndex field')
+    return null
+  }
+  const payload: MilestoneDisputedEventPayload = { vaultId, milestoneIndex }
+  if (approvalsCleared !== undefined && Number.isInteger(approvalsCleared) && approvalsCleared >= 0) {
+    payload.approvalsCleared = approvalsCleared
+  }
+  return payload
+}
+
+/**
+ * Parses a `verified_released` event. The contract publishes
+ * `(Symbol("verified_released"), vault_id)` with the total verified-unreleased
+ * amount (`i128`) as data.
+ */
+function parseVerifiedReleasedPayload(
+  xdrData: string,
+  topics: string[]
+): VerifiedReleasedEventPayload | null {
+  const decoded = decodePayloadRecord(xdrData)
+  let nativeVal: unknown = decoded
+  if (!nativeVal) {
+    try {
+      nativeVal = scValToNative(xdr.ScVal.fromXDR(xdrData, 'base64'))
+    } catch (error) {
+      console.error('Error parsing verified_released payload XDR:', error)
+      return null
+    }
+  }
+
+  let vaultId = readTopicString(topics, 1)
+  let amountRaw: unknown
+
+  if (
+    typeof nativeVal === 'bigint' ||
+    typeof nativeVal === 'number' ||
+    typeof nativeVal === 'string'
+  ) {
+    amountRaw = nativeVal
+  } else if (nativeVal && typeof nativeVal === 'object' && !Array.isArray(nativeVal)) {
+    const record = nativeVal as DecodedPayload
+    vaultId = vaultId ??
+      readStringField(record, 'vaultId') ??
+      readStringField(record, 'vault_id')
+    amountRaw = record.releasedAmount ?? record.released_amount ?? record.amount
+  } else {
+    return null
+  }
+
+  const releasedAmount = amountRaw == null ? undefined : readPrimitiveAsString(amountRaw)
+  if (!vaultId || !isValidVaultId(vaultId)) {
+    console.error('Verified released validation error: Missing or invalid vaultId field')
+    return null
+  }
+  if (!releasedAmount || Number.isNaN(parseFloat(releasedAmount)) || parseFloat(releasedAmount) < 0) {
+    console.error('Verified released validation error: Invalid releasedAmount field')
+    return null
+  }
+  return { vaultId, releasedAmount }
+}
+
+/**
  * Reads a contract u64 unix-seconds value (or an ISO date string from a 
  * fixture) as a Date. Values that cannot be represented as a real Date are 
  * rejected with undefined so the payload validator reports a parse error.
@@ -571,7 +762,7 @@ function routeToPayloadParser(
   eventType: EventType,
   xdrData: string,
   topics: string[] = []
-): VaultEventPayload | MilestoneEventPayload | ValidationEventPayload | DeadlineExtendedEventPayload | null {
+): VaultEventPayload | MilestoneEventPayload | ValidationEventPayload | DeadlineExtendedEventPayload | MilestoneDisputedEventPayload | VerifiedReleasedEventPayload | null {
   switch (eventType) {
     case 'vault_created':
     case 'vault_completed':
@@ -587,6 +778,18 @@ function routeToPayloadParser(
 
     case 'deadline_extended':
       return parseDeadlineExtendedPayload(xdrData, topics)
+
+    case 'vault_disputed':
+      return parseVaultDisputedPayload(topics)
+
+    case 'vault_dispute_resolved':
+      return parseVaultDisputeResolvedPayload(xdrData, topics)
+
+    case 'milestone_disputed':
+      return parseMilestoneDisputedPayload(xdrData, topics)
+
+    case 'verified_released':
+      return parseVerifiedReleasedPayload(xdrData, topics)
     
     default:
       return null
@@ -621,6 +824,10 @@ function routeToPayloadParser(
  * vault_paused                vault_paused        (informational)
  * vault_unpaused              vault_unpaused      (informational)
  * milestone_claimed           milestone_created   (partial-release, informational)
+ * vault_disputed              vault_disputed       (status -> disputed)
+ * vault_dispute_resolved      vault_dispute_resolved (status -> resolved target)
+ * milestone_disputed          milestone_disputed   (clears verified + approvals)
+ * verified_released           verified_released    (records released amounts)
  * -------------------------------------------------------------------------
  *
  * Sources for check_in `source` topic:
@@ -697,6 +904,10 @@ export function parseHorizonEvent(rawEvent: HorizonEvent): ParseResult {
       milestone_validated:     'milestone_validated',
       settlement_summary:      'settlement_summary',
       deadline_extended:       'deadline_extended',
+      vault_disputed:          'vault_disputed',
+      vault_dispute_resolved:  'vault_dispute_resolved',
+      milestone_disputed:      'milestone_disputed',
+      verified_released:       'verified_released',
       // Aliases: contract emits these Symbol topics ? mapped EventType
       vault_slashed:           'vault_failed',    // slash = failure destination
       vault_withdrawn:         'vault_cancelled', // withdraw = cancelled state

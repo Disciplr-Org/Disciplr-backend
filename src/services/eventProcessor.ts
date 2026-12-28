@@ -1,5 +1,17 @@
 import { Knex } from 'knex'
-import { ParsedEvent, ProcessorConfig, ProcessingResult, BatchProcessingResult, VaultEventPayload, MilestoneEventPayload, ValidationEventPayload, DeadlineExtendedEventPayload } from '../types/horizonSync.js'
+import {
+  ParsedEvent,
+  ProcessorConfig,
+  ProcessingResult,
+  BatchProcessingResult,
+  VaultEventPayload,
+  MilestoneEventPayload,
+  ValidationEventPayload,
+  DeadlineExtendedEventPayload,
+  MilestoneDisputedEventPayload,
+  VerifiedReleasedEventPayload,
+} from '../types/horizonSync.js'
+import { VAULT_TRANSITIONS } from '../../shared/vaultMachine.mjs'
 import { retryWithBackoff, isRetryable } from '../utils/retry.js'
 import { createAuditLog } from '../lib/audit-logs.js'
 import { IdempotencyService } from './idempotency.js'
@@ -338,6 +350,16 @@ export class EventProcessor {
       case 'deadline_extended':
         await this.handleDeadlineExtendedEvent(event, trx)
         break
+      case 'vault_disputed':
+      case 'vault_dispute_resolved':
+        await this.handleVaultDisputeEvent(event, trx)
+        break
+      case 'milestone_disputed':
+        await this.handleMilestoneDisputedEvent(event, trx)
+        break
+      case 'verified_released':
+        await this.handleVerifiedReleasedEvent(event, trx)
+        break
       default:
         throw new Error(`Unknown event type: ${event.eventType}`)
     }
@@ -482,6 +504,177 @@ export class EventProcessor {
         end_date: payload.newEndTimestamp,
         updated_at: new Date(),
       })
+  }
+
+  /** Whether the shared vault state machine allows `current -> target`. */
+  private canTransitionVault(current: string, target: string): boolean {
+    const allowed = (VAULT_TRANSITIONS as Record<string, readonly string[]>)[current] ?? []
+    return allowed.includes(target)
+  }
+
+  /**
+   * Records an event that parsed correctly but cannot be applied to the
+   * current database state (for example a transition the state machine does
+   * not allow). It is written to `failed_events` with the reason so the event
+   * is not retried forever and operators can inspect it.
+   */
+  private async recordFailedEvent(
+    trx: Knex.Transaction,
+    event: ParsedEvent,
+    reason: string,
+  ): Promise<void> {
+    const existing = await trx('failed_events').where({ event_id: event.eventId }).first()
+    if (existing) return
+    await trx('failed_events').insert({
+      event_id: event.eventId,
+      event_payload: event,
+      error_message: reason,
+      retry_count: 0,
+      failed_at: new Date(),
+      created_at: new Date(),
+    })
+  }
+
+  /**
+   * Applies `vault_disputed` (active -> disputed) and
+   * `vault_dispute_resolved` (disputed -> active | completed | failed).
+   */
+  private async handleVaultDisputeEvent(event: ParsedEvent, trx: Knex.Transaction): Promise<void> {
+    const payload = event.payload as VaultEventPayload
+
+    const vault = await trx('vaults')
+      .where({ id: payload.vaultId })
+      .select('id', 'status')
+      .first() as { id: string; status: string } | undefined
+
+    if (!vault) {
+      throw new DependencyNotFoundError(`Vault not found for dispute event: ${payload.vaultId}`)
+    }
+
+    const target = event.eventType === 'vault_disputed' ? 'disputed' : payload.status
+    if (!target) {
+      await this.recordFailedEvent(trx, event, `Missing resolution status for event ${event.eventType}`)
+      return
+    }
+
+    if (event.eventType === 'vault_dispute_resolved') {
+      if (!['active', 'completed', 'failed'].includes(target)) {
+        await this.recordFailedEvent(trx, event, `Invalid dispute resolution target: '${target}'`)
+        return
+      }
+      if (vault.status !== 'disputed') {
+        await this.recordFailedEvent(
+          trx,
+          event,
+          `Invalid vault status transition: '${vault.status}' -> '${target}' (vault is not disputed)`,
+        )
+        return
+      }
+    }
+
+    if (!this.canTransitionVault(vault.status, target)) {
+      await this.recordFailedEvent(
+        trx,
+        event,
+        `Invalid vault status transition: '${vault.status}' -> '${target}'`,
+      )
+      return
+    }
+
+    await trx('vaults')
+      .where({ id: payload.vaultId })
+      .update({ status: target, updated_at: new Date() })
+  }
+
+  /**
+   * Applies `milestone_disputed`: clears the milestone's verified flag and
+   * timestamp and marks its approvals as superseded so a fresh verification
+   * round can start.
+   */
+  private async handleMilestoneDisputedEvent(event: ParsedEvent, trx: Knex.Transaction): Promise<void> {
+    const payload = event.payload as MilestoneDisputedEventPayload
+
+    const vault = await trx('vaults')
+      .where({ id: payload.vaultId })
+      .select('id', 'status')
+      .first() as { id: string; status: string } | undefined
+
+    if (!vault) {
+      throw new DependencyNotFoundError(`Vault not found for milestone dispute: ${payload.vaultId}`)
+    }
+    if (vault.status !== 'active') {
+      await this.recordFailedEvent(
+        trx,
+        event,
+        `Vault ${payload.vaultId} is not active (status: ${vault.status}); milestone_disputed ignored`,
+      )
+      return
+    }
+
+    const milestone = await trx('milestones')
+      .where({ vault_id: payload.vaultId, sort_order: payload.milestoneIndex })
+      .first() as { id: string } | undefined
+
+    if (!milestone) {
+      throw new DependencyNotFoundError(
+        `Milestone ${payload.milestoneIndex} not found for vault: ${payload.vaultId}`,
+      )
+    }
+
+    const now = new Date()
+    await trx('milestones')
+      .where({ id: milestone.id })
+      .update({ verified: false, verified_at: null, updated_at: now })
+
+    await trx('milestone_approvals')
+      .where({ milestone_id: milestone.id })
+      .whereNot({ superseded: true })
+      .update({ superseded: true, superseded_at: now, updated_at: now })
+  }
+
+  /**
+   * Applies `verified_released`: the contract pays verified-but-unreleased
+   * milestones before slashing the remainder, so record the released amount on
+   * every verified milestone that has not been released yet.
+   */
+  private async handleVerifiedReleasedEvent(event: ParsedEvent, trx: Knex.Transaction): Promise<void> {
+    const payload = event.payload as VerifiedReleasedEventPayload
+
+    const vault = await trx('vaults')
+      .where({ id: payload.vaultId })
+      .select('id', 'status')
+      .first() as { id: string; status: string } | undefined
+
+    if (!vault) {
+      throw new DependencyNotFoundError(`Vault not found for verified release: ${payload.vaultId}`)
+    }
+
+    // The payout only makes sense while the vault can still be slashed.
+    if (!this.canTransitionVault(vault.status, 'failed')) {
+      await this.recordFailedEvent(
+        trx,
+        event,
+        `Invalid vault status for verified release: '${vault.status}'`,
+      )
+      return
+    }
+
+    const milestones = await trx('milestones')
+      .where({ vault_id: payload.vaultId, verified: true })
+      .whereNot({ released: true })
+      .orderBy('sort_order', 'asc') as Array<{
+        id: string
+        amount?: string | number | null
+        target_amount?: string | number | null
+      }>
+
+    const now = new Date()
+    for (const milestone of milestones) {
+      const releasedAmount = milestone.amount ?? milestone.target_amount ?? '0'
+      await trx('milestones')
+        .where({ id: milestone.id })
+        .update({ released: true, released_amount: releasedAmount, updated_at: now })
+    }
   }
 
   private async moveToDeadLetterQueue(

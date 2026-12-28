@@ -66,6 +66,42 @@ interface VaultCancelledPayload {
 }
 ```
 
+#### vault_disputed
+Triggered when the vault guardian places an `active` vault into the `disputed`
+state (`accountability_vault::admin_dispute`). The contract publishes
+`(Symbol("vault_disputed"), vault_id)` with unit `()` data, so the vault id is
+carried in topic 1.
+
+**Schema:**
+```typescript
+interface VaultDisputedPayload {
+  vaultId: string                    // Required: Vault identifier (topic 1)
+  status: 'disputed'                 // Required: Always 'disputed'
+}
+```
+
+**State mapping:** `vaults.status` moves `active -> disputed` (checked against
+`VAULT_TRANSITIONS`). A vault that cannot transition to `disputed` has the
+event written to `failed_events` with the reason.
+
+#### vault_dispute_resolved
+Triggered by `accountability_vault::admin_resolve`. Topics are
+`(Symbol("vault_dispute_resolved"), vault_id)` and the data is the resolved
+`VaultStatus` discriminant as `u32` (`1 = active`, `2 = completed`,
+`3 = failed`).
+
+**Schema:**
+```typescript
+interface VaultDisputeResolvedPayload {
+  vaultId: string                    // Required: Vault identifier (topic 1)
+  status: 'active' | 'completed' | 'failed'  // Required: resolved status
+}
+```
+
+**State mapping:** `vaults.status` moves `disputed -> resolved status` (checked
+against `VAULT_TRANSITIONS`). A resolution event for a vault that is not
+`disputed` is written to `failed_events` with the reason.
+
 ### 2. Milestone Events
 
 #### milestone_created
@@ -91,6 +127,26 @@ interface MilestoneCreatedPayload {
 - `deadline`: Valid Date in the future
 - Strict schema validation: No additional fields allowed
 
+#### milestone_disputed
+Triggered by `accountability_vault::dispute_milestone`. Topics are
+`(Symbol("milestone_disputed"), vault_id)` and the data is the tuple
+`(milestone_index, cleared_count)` of `u32` values.
+
+**Schema:**
+```typescript
+interface MilestoneDisputedPayload {
+  vaultId: string                    // Required: Vault identifier (topic 1)
+  milestoneIndex: number             // Required: On-chain index (maps to milestones.sort_order)
+  approvalsCleared?: number          // Number of approvals the contract reset
+}
+```
+
+**State mapping:** the milestone resolves by `(vault_id, sort_order)` and its
+`verified` flag is cleared with `verified_at = NULL`. Its
+`milestone_approvals` rows are marked `superseded = true` with `superseded_at`
+set, so a fresh verification round can start. Only `active` vaults accept a
+milestone dispute; otherwise the event is written to `failed_events`.
+
 ### 3. Validation Events
 
 #### milestone_validated
@@ -115,6 +171,27 @@ interface MilestoneValidatedPayload {
 - `evidenceHash`: Only alphanumeric characters, underscores, and hyphens
 - `validatedAt`: Valid Date object
 - Strict schema validation: No additional fields allowed
+
+### 4. Release Events
+
+#### verified_released
+Triggered by `accountability_vault::slash_on_miss` when verified-but-unclaimed
+milestones are paid out before the remainder is slashed. Topics are
+`(Symbol("verified_released"), vault_id)` and the data is the total released
+`i128` amount.
+
+**Schema:**
+```typescript
+interface VerifiedReleasedPayload {
+  vaultId: string                    // Required: Vault identifier (topic 1)
+  releasedAmount: string             // Required: Total released amount (i128)
+}
+```
+
+**State mapping:** every `verified` milestone of the vault that has not been
+released yet is marked `released = true` and its `released_amount` is set to
+the milestone's amount. The event is only applied while the vault can still
+transition to `failed`; otherwise it goes to `failed_events`.
 
 ## Event Processing Flow
 
@@ -148,8 +225,12 @@ Only the following event types are supported:
 - `vault_completed`
 - `vault_failed`
 - `vault_cancelled`
+- `vault_disputed`
+- `vault_dispute_resolved`
 - `milestone_created`
 - `milestone_validated`
+- `milestone_disputed`
+- `verified_released`
 
 ### 4. Payload Parsing and Validation
 - XDR data is decoded using Stellar SDK

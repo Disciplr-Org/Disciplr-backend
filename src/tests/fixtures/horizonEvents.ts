@@ -1,5 +1,6 @@
 import { ParsedEvent } from '../../types/horizonSync.js'
 import { HorizonEvent } from '../../services/eventParser.js'
+import { nativeToScVal, xdr } from '@stellar/stellar-sdk'
 
 /**
  * Mocked Horizon event fixtures for testing
@@ -223,6 +224,99 @@ export function createMockDeadlineExtendedEvent(overrides: Partial<ParsedEvent> 
       ...(overrides.payload || {})
     }
   }
+}
+
+/**
+ * On-chain `VaultStatus` discriminants used by `vault_dispute_resolved`
+ * (see contracts/accountability_vault/src/lib.rs).
+ */
+export const DISPUTE_RESOLUTION_DISCRIMINANTS: Record<'active' | 'completed' | 'failed', number> = {
+  active: 1,
+  completed: 2,
+  failed: 3
+}
+
+/**
+ * Encodes a `vault_disputed` event exactly as the contract publishes it:
+ * topics `(Symbol("vault_disputed"), vault_id)` and unit `()` data.
+ */
+export function createRawVaultDisputedEvent(
+  vaultId: string,
+  overrides: Partial<HorizonEvent> = {}
+): HorizonEvent {
+  return createRawHorizonEvent('vault_disputed', {}, {
+    txHash: 'tx-vault-disputed',
+    id: 'tx-vault-disputed-0',
+    topic: ['vault_disputed', vaultId],
+    value: { xdr: xdr.ScVal.scvVoid().toXDR('base64') },
+    ...overrides
+  })
+}
+
+/**
+ * Encodes a `vault_dispute_resolved` event exactly as the contract publishes
+ * it: topics `(Symbol("vault_dispute_resolved"), vault_id)` and the resolved
+ * `VaultStatus` discriminant as `u32` data.
+ */
+export function createRawVaultDisputeResolvedEvent(
+  vaultId: string,
+  status: 'active' | 'completed' | 'failed',
+  overrides: Partial<HorizonEvent> = {}
+): HorizonEvent {
+  return createRawHorizonEvent('vault_dispute_resolved', {}, {
+    txHash: 'tx-vault-dispute-resolved',
+    id: 'tx-vault-dispute-resolved-0',
+    topic: ['vault_dispute_resolved', vaultId],
+    value: {
+      xdr: nativeToScVal(DISPUTE_RESOLUTION_DISCRIMINANTS[status], { type: 'u32' }).toXDR('base64')
+    },
+    ...overrides
+  })
+}
+
+/**
+ * Encodes a `milestone_disputed` event exactly as the contract publishes it:
+ * topics `(Symbol("milestone_disputed"), vault_id)` and
+ * `(milestone_index, cleared_count)` as a `u32` tuple.
+ */
+export function createRawMilestoneDisputedEvent(
+  vaultId: string,
+  milestoneIndex: number,
+  approvalsCleared = 0,
+  overrides: Partial<HorizonEvent> = {}
+): HorizonEvent {
+  const data = xdr.ScVal.scvVec([
+    nativeToScVal(milestoneIndex, { type: 'u32' }),
+    nativeToScVal(approvalsCleared, { type: 'u32' })
+  ])
+  return createRawHorizonEvent('milestone_disputed', {}, {
+    txHash: 'tx-milestone-disputed',
+    id: 'tx-milestone-disputed-0',
+    topic: ['milestone_disputed', vaultId],
+    value: { xdr: data.toXDR('base64') },
+    ...overrides
+  })
+}
+
+/**
+ * Encodes a `verified_released` event exactly as the contract publishes it:
+ * topics `(Symbol("verified_released"), vault_id)` and the released `i128`
+ * amount as data.
+ */
+export function createRawVerifiedReleasedEvent(
+  vaultId: string,
+  releasedAmount: bigint | number,
+  overrides: Partial<HorizonEvent> = {}
+): HorizonEvent {
+  return createRawHorizonEvent('verified_released', {}, {
+    txHash: 'tx-verified-released',
+    id: 'tx-verified-released-0',
+    topic: ['verified_released', vaultId],
+    value: {
+      xdr: nativeToScVal(BigInt(releasedAmount), { type: 'i128' }).toXDR('base64')
+    },
+    ...overrides
+  })
 }
 
 // Helper function to create a custom validation event
