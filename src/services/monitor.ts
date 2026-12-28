@@ -5,7 +5,10 @@ import { markVaultExpiries } from './vaultExpiry.service.js'
 import { getPgPool } from '../db/pool.js'
 import { jobNameToAdvisoryLockKey } from '../db/advisoryLock.js'
 
-const HorizonServer = (StellarSdk as any).Horizon?.Server ?? (StellarSdk as any).Server
+type HorizonServerCtor = typeof StellarSdk.Horizon.Server
+// Trust boundary: support both Stellar SDK v12+ (Horizon.Server) and legacy v11 (Server) exports.
+const HorizonServer: HorizonServerCtor | undefined =
+  StellarSdk.Horizon?.Server ?? (StellarSdk as unknown as { Server?: HorizonServerCtor }).Server
 
 let monitorInterval: NodeJS.Timeout | null = null
 let _latestLag: number | undefined

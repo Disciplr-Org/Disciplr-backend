@@ -189,7 +189,7 @@ export const getApiKeyUsageHandler = async (req: Request, res: Response, next: N
   }
 
   // Authorization must come from server-side identity, never client state.
-  const userId = (req as any).user?.userId ?? (req as any).authUser?.userId
+  const userId = req.user?.userId ?? req.authUser?.userId
   if (!userId) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Authentication required.' } })
     return

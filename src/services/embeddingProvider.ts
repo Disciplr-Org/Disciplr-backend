@@ -60,12 +60,15 @@ export interface EmbeddingDriftReport {
  * Query DB interface used by detectEmbeddingDrift — narrow so tests can
  * inject a simple fake without a real Knex instance.
  */
+export interface EmbeddingDriftQuery {
+  select(col: string): EmbeddingDriftQuery
+  count(col: string): EmbeddingDriftQuery
+  as?(alias: string): EmbeddingDriftQuery
+  groupBy(col: string): Promise<Array<{ model_version: string; count: string | number }>>
+}
+
 export interface EmbeddingDriftDb {
-  (table: 'milestone_embeddings'): {
-    select(col: string): { count(col: string): { as(alias: string): any }; groupBy(col: string): Promise<Array<{ model_version: string; count: string | number }>> }
-    count(col: string): { as(alias: string): any }
-    groupBy(col: string): Promise<Array<{ model_version: string; count: string | number }>>
-  }
+  (table: 'milestone_embeddings'): EmbeddingDriftQuery
 }
 
 /**
@@ -77,7 +80,7 @@ export async function detectEmbeddingDrift(
   db: EmbeddingDriftDb,
   currentModelVersion: string = CURRENT_EMBEDDING_MODEL_VERSION,
 ): Promise<EmbeddingDriftReport> {
-  const rows: Array<{ model_version: string; count: string | number }> = await (db('milestone_embeddings') as any)
+  const rows: Array<{ model_version: string; count: string | number }> = await db('milestone_embeddings')
     .select('model_version')
     .count('milestone_id as count')
     .groupBy('model_version')

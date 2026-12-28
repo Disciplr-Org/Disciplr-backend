@@ -31,7 +31,7 @@ export function requireOrgAccess(...allowedRoles: (OrgRole | string)[]) {
         next(AppError.notFound("Organization not found"));
         return;
       }
-      (req as any).orgId = orgId;
+      req.orgId = orgId;
 
       const membership = await getEffectiveOrgMembership(orgId, userId);
 

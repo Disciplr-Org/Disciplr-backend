@@ -36,9 +36,7 @@ export default [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none', ignoreRestSiblings: true },
       ],
-      // TODO(ci): re-enable as 'error' — ~225 pre-existing `any` usages in src/
-      // (excluding tests) predate the lint step added to CI in #1925.
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-explicit-any': 'error',
       // `declare global { namespace Express { ... } }` is the documented way
       // to augment Express request types.
       '@typescript-eslint/no-namespace': ['error', { allowDeclarations: true }],

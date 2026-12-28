@@ -14,8 +14,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       const timer = setTimeout(() => {
         reject(new Error(`${label} timed out after ${ms}ms`));
       }, ms);
-      if (typeof (timer as any).unref === 'function') {
-        (timer as any).unref();
+      if (typeof timer.unref === 'function') {
+        timer.unref();
       }
     }),
   ]);
@@ -89,9 +89,9 @@ export const healthService = {
     const sorobanRpcPool = this.checkSorobanRpcPool();
 
     const components = [database, migrations, jobs, horizonListener, expirationScheduler, deferredReminders];
-    const isDown = components.some((c: any) => c.status === 'down');
+    const isDown = components.some((c) => c.status === 'down');
     const isDegraded =
-      components.some((c: any) => c.status === 'stale') ||
+      components.some((c) => c.status === 'stale') ||
       (sorobanRpcPool !== null && sorobanRpcPool.some((e: RpcEndpointHealth) => e.status === 'down'));
 
     return {
@@ -135,18 +135,18 @@ export const healthService = {
     try {
       await withTimeout(prisma.$queryRaw`SELECT 1`, timeoutMs, 'Database check');
       return { status: 'up' };
-    } catch (error: any) {
-      return { status: 'down', error: error.message };
+    } catch (error: unknown) {
+      return { status: 'down', error: error instanceof Error ? error.message : String(error) };
     }
   },
 
   async checkMigrations(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ status: string; pendingCount: number; error?: string }> {
     try {
-      const result = await withTimeout(db.migrate.list(), timeoutMs, 'Migration check') as [any, any[]];
+      const result = await withTimeout(db.migrate.list(), timeoutMs, 'Migration check') as [unknown[], unknown[]];
       const pending = result[1];
       return { status: 'up', pendingCount: pending.length };
-    } catch (error: any) {
-      return { status: 'down', pendingCount: 0, error: error.message };
+    } catch (error: unknown) {
+      return { status: 'down', pendingCount: 0, error: error instanceof Error ? error.message : String(error) };
     }
   },
 
@@ -231,8 +231,8 @@ export const healthService = {
         lastProcessedAt: lastProcessedAt.toISOString(),
         timeSinceLastEventMs,
       };
-    } catch (error: any) {
-      return { status: 'down', error: error.message };
+    } catch (error: unknown) {
+      return { status: 'down', error: error instanceof Error ? error.message : String(error) };
     }
   },
 
@@ -285,8 +285,8 @@ export const healthService = {
         lastRunAt: lastRunAt.toISOString(),
         timeSinceLastRunMs,
       }
-    } catch (error: any) {
-      return { status: 'down', error: error.message }
+    } catch (error: unknown) {
+      return { status: 'down', error: error instanceof Error ? error.message : String(error) }
     }
   },
 
@@ -302,8 +302,8 @@ export const healthService = {
         withTimeout(getDueCount(), timeoutMs, 'Deferred reminders due count'),
       ]);
       return { status: 'up', pendingCount, dueCount };
-    } catch (error: any) {
-      return { status: 'down', pendingCount: 0, dueCount: 0, error: error.message };
+    } catch (error: unknown) {
+      return { status: 'down', pendingCount: 0, dueCount: 0, error: error instanceof Error ? error.message : String(error) };
     }
   },
 

@@ -59,8 +59,18 @@ export async function getOrgReports(
     prisma.analyticsReport.count({ where: { orgId } }),
   ])
 
+  interface AnalyticsReportRow {
+    id: string
+    orgId: string
+    createdAt: Date
+    s3Key: string | null
+    localBuffer: Uint8Array | null
+    snapshotAt: Date
+    sizeBytes: number
+  }
+
   return {
-    data: reports.map((r: any) => ({
+    data: (reports as AnalyticsReportRow[]).map((r) => ({
       id: r.id,
       orgId: r.orgId,
       createdAt: r.createdAt.toISOString(),
@@ -123,7 +133,7 @@ export async function getAllOrgIds(): Promise<string[]> {
     select: { orgId: true },
     distinct: ['orgId'],
   })
-  return reports.map((r: any) => r.orgId)
+  return (reports as Array<{ orgId: string }>).map((r) => r.orgId)
 }
 
 export async function _resetQuotaCounters(): Promise<void> {

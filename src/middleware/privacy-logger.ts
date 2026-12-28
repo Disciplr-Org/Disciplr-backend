@@ -251,8 +251,8 @@ export const privacyLogger = (
   const start = Date.now()
 
   const requestId =
-    (req as any).correlationId ??
-    (req as any).requestId ??
+    req.correlationId ??
+    req.requestId ??
     `${req.method}-${start}-${Math.random().toString(36).slice(2, 8)}`
 
   registerLifecycle(requestId, { method: req.method, path: req.originalUrl || req.url })

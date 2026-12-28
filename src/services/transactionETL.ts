@@ -180,25 +180,26 @@ export class TransactionETLService {
   /**
    * Transform Horizon operation response to our interface
    */
-  private transformHorizonOperation(record: any): HorizonOperation {
+  private transformHorizonOperation(record: unknown): HorizonOperation {
+    const r = record as Partial<HorizonOperation>
     return {
-      id: record.id,
-      type: record.type,
-      transaction_hash: record.transaction_hash,
-      created_at: record.created_at,
-      transaction_successful: record.transaction_successful,
-      source_account: record.source_account,
-      amount: record.amount,
-      asset_code: record.asset_code,
-      asset_type: record.asset_type,
-      from: record.from || record.source_account,
-      to: record.to,
-      name: record.name,
-      value: record.value,
-      ledger: record.ledger,
-      fee_paid: record.fee_paid,
-      memo: record.memo,
-      memo_type: record.memo_type
+      id: r.id ?? '',
+      type: r.type ?? '',
+      transaction_hash: r.transaction_hash ?? '',
+      created_at: r.created_at ?? '',
+      transaction_successful: Boolean(r.transaction_successful),
+      source_account: r.source_account ?? '',
+      amount: r.amount,
+      asset_code: r.asset_code,
+      asset_type: r.asset_type,
+      from: r.from || r.source_account,
+      to: r.to,
+      name: r.name,
+      value: r.value,
+      ledger: r.ledger ?? 0,
+      fee_paid: r.fee_paid ?? 0,
+      memo: r.memo,
+      memo_type: r.memo_type
     }
   }
 
@@ -275,8 +276,15 @@ export class TransactionETLService {
    */
   private async findVaultFromEvents(txHash: string): Promise<VaultReference | null> {
     try {
-      // Use type assertion to bypass potential SDK type missing methods for Horizon events
-      const events = await (this.server as any).events()
+      // @stellar/stellar-sdk's Horizon.Server typings omit the events() builder
+      const serverWithEvents = this.server as unknown as {
+        events: () => {
+          forTransaction: (hash: string) => {
+            call: () => Promise<{ records: Array<{ topic: unknown[] }> }>
+          }
+        }
+      }
+      const events = await serverWithEvents.events()
         .forTransaction(txHash)
         .call()
 
@@ -518,7 +526,12 @@ export class TransactionETLService {
     driftDetected: number
     missingOnChain: number
     errors: number
-    driftedVaults: any[]
+    driftedVaults: Array<{
+      vaultId: string
+      driftedFields: string[]
+      persisted: { status: string; amount: string; verifier: string }
+      onChain: { status: OnChainVaultState['status']; amount: string; verifier: string }
+    }>
   }> {
     const config = getSorobanConfig()
 
@@ -546,7 +559,12 @@ export class TransactionETLService {
       driftDetected: 0,
       missingOnChain: 0,
       errors: 0,
-      driftedVaults: [] as any[],
+      driftedVaults: [] as Array<{
+        vaultId: string
+        driftedFields: string[]
+        persisted: { status: string; amount: string; verifier: string }
+        onChain: { status: OnChainVaultState['status']; amount: string; verifier: string }
+      }>,
     }
 
     try {
@@ -671,7 +689,7 @@ export class TransactionETLService {
       return { success: true, message: 'No drift detected' }
     }
 
-    const updates: any = {}
+    const updates: Partial<Pick<OnChainVaultState, 'status' | 'amount' | 'verifier'>> = {}
     if (driftFields.includes('status')) updates.status = onChainState.status
     if (driftFields.includes('amount')) updates.amount = onChainState.amount
     if (driftFields.includes('verifier')) updates.verifier = onChainState.verifier

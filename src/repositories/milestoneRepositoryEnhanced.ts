@@ -50,7 +50,7 @@ export class MilestoneRepositoryEnhanced {
     return updated;
   }
 
-  async updateCriteria(id: string, criteria: Record<string, any>, trx?: Knex.Transaction): Promise<Milestone | undefined> {
+  async updateCriteria(id: string, criteria: Record<string, unknown>, trx?: Knex.Transaction): Promise<Milestone | undefined> {
     const client = trx ?? this.db
     const [updated] = await client('milestones')
       .where({ id })
@@ -92,7 +92,7 @@ export class MilestoneRepositoryEnhanced {
 
     return vaultMilestones.every((m) => {
       const threshold = (m.criteria && typeof m.criteria === 'object' && 'approvalThreshold' in m.criteria)
-        ? (m.criteria as any).approvalThreshold
+        ? Number((m.criteria as { approvalThreshold?: number }).approvalThreshold ?? 1)
         : 1
       const approved = approvalCounts[m.id] || 0
       const rejected = rejectionCounts[m.id] || 0
@@ -155,9 +155,16 @@ export class MilestoneRepositoryEnhanced {
       query = query.where('timestamp', '<=', opts.to);
     }
 
-    const events = await query.orderBy('timestamp', 'desc');
-    
-    return events.map((e: any) => ({
+    const events = await query.orderBy('timestamp', 'desc') as Array<{
+      id: string;
+      user_id: string;
+      vault_id: string;
+      name: string;
+      status: 'success' | 'failed';
+      timestamp?: string;
+    }>;
+
+    return events.map((e) => ({
       id: e.id,
       userId: e.user_id,
       vaultId: e.vault_id,
@@ -247,11 +254,16 @@ export class MilestoneRepositoryEnhanced {
     return updated as Milestone
   }
 
-  private parseCriteria(criteria: any): Record<string, any> {
+  private parseCriteria(criteria: unknown): Record<string, unknown> {
     if (!criteria) return {}
     if (typeof criteria === 'string') {
-      try { return JSON.parse(criteria) } catch { return {} }
+      try {
+        const parsed = JSON.parse(criteria)
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+      } catch {
+        return {}
+      }
     }
-    return criteria
+    return typeof criteria === 'object' ? (criteria as Record<string, unknown>) : {}
   }
 }

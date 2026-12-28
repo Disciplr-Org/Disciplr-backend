@@ -105,9 +105,9 @@ export function matchesFeatureFlagRule(
     case 'neq':
       return actual !== rule.value
     case 'in':
-      return values.includes(actual as any)
+      return actual !== undefined && values.includes(actual)
     case 'not_in':
-      return !values.includes(actual as any)
+      return actual === undefined || !values.includes(actual)
     default:
       return false
   }

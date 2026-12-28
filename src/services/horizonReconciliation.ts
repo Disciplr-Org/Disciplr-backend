@@ -107,8 +107,8 @@ export function isValidObservation(obs: unknown): obs is HorizonObservation {
   ) {
     return false
   }
-  if (!o.eventType || !VALID_EVENT_TYPES.includes(o.eventType as any)) return false
-  if (!o.status || !VALID_STATUSES.includes(o.status as any)) return false
+  if (!o.eventType || !(VALID_EVENT_TYPES as readonly string[]).includes(o.eventType)) return false
+  if (!o.status || !(VALID_STATUSES as readonly string[]).includes(o.status)) return false
   if (!o.payload || typeof o.payload !== 'object' || Array.isArray(o.payload)) return false
 
   return true

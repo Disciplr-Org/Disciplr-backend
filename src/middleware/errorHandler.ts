@@ -253,7 +253,14 @@ export const errorHandler = (
     isProduction ? sanitizePrivacyPayload(details) : details
 
   // Sanitize and convert express body-parser size limit errors
-  if (err && typeof err === 'object' && 'status' in err && err.status === 413 && 'type' in err && (err as any).type === 'entity.too.large') {
+  if (
+    err &&
+    typeof err === 'object' &&
+    'status' in err &&
+    err.status === 413 &&
+    'type' in err &&
+    (err as { type?: unknown }).type === 'entity.too.large'
+  ) {
     err = new AppError(413, ErrorCode.PAYLOAD_TOO_LARGE, 'Payload too large')
   }
 

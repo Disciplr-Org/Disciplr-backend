@@ -1,19 +1,14 @@
-import { createRequire } from 'node:module'
-
-// ESM module: `require` is not defined globally, so build one for the
-// optional, lazily-loaded ioredis dependency.
-const require = createRequire(import.meta.url)
+import { Redis } from 'ioredis'
 
 const GLOBAL_PAUSE_KEY = 'webhook_delivery:global_pause'
 
-let sharedRedisClient: any | undefined
+let sharedRedisClient: Redis | undefined
 
-const getRedisClient = (): any | undefined => {
+const getRedisClient = (): Redis | undefined => {
   if (sharedRedisClient !== undefined) return sharedRedisClient
 
   const redisUrl = process.env.REDIS_URL
   if (redisUrl) {
-    const Redis = require('ioredis') as any
     sharedRedisClient = new Redis(redisUrl, {
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,

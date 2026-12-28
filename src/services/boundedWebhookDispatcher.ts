@@ -101,10 +101,10 @@ export class BoundedWebhookDispatcher {
 
       // Fire delivery in background; don't await here to allow concurrent dispatch
       this.dispatch(delivery)
-        .catch((err: any) => {
+        .catch((err: unknown) => {
           console.error(
             `[BoundedWebhookDispatcher] Unexpected error dispatching to ${delivery.subscriber.id}:`,
-            err?.message,
+            err instanceof Error ? err.message : String(err),
           )
         })
         .finally(() => {
@@ -196,9 +196,10 @@ export class BoundedWebhookDispatcher {
             target = await resolvePublicTarget(subscriber.url, {
               allowPrivate: isPrivateOverrideEnabled(),
             })
-          } catch (err: any) {
+          } catch (err: unknown) {
+            const errMessage = err instanceof Error ? err.message : undefined
             const reason = `egress_blocked: ${
-              err instanceof EgressBlockedError ? err.message : err?.message ?? 'blocked egress target'
+              err instanceof EgressBlockedError ? err.message : errMessage ?? 'blocked egress target'
             }`
             await deadLetter(subscriber.id, payload, reason, 0)
             return
@@ -252,18 +253,18 @@ export class BoundedWebhookDispatcher {
             span.setAttribute('webhook.status_code', lastStatusCode ?? 0)
             span.setAttribute('webhook.attempts', attempts)
             span.setStatus({ code: 'OK' })
-          } catch (err: any) {
+          } catch (err: unknown) {
             if (isHalfOpenProbe) {
               import('./webhooks.js').then((m) => {
                 m.inFlightProbes.delete(subscriber.id)
               })
             }
 
+            const error = err instanceof Error ? err.message : 'Unknown error'
             console.error(
               `[Webhooks] delivery failed for subscriber ${subscriber.id}:`,
-              err?.message,
+              err instanceof Error ? err.message : err,
             )
-            const error = err?.message ?? 'Unknown error'
 
             span.setAttribute('webhook.attempts', attempts)
             span.setStatus({ code: 'ERROR', message: error })
@@ -273,12 +274,13 @@ export class BoundedWebhookDispatcher {
 
             await deadLetter(subscriber.id, payload, error, attempts)
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const errMessage = err instanceof Error ? err.message : undefined
           console.error(
             `[BoundedWebhookDispatcher] Fatal error in dispatch for ${delivery.subscriber.id}:`,
-            err?.message,
+            errMessage,
           )
-          span.setStatus({ code: 'ERROR', message: err?.message ?? 'Fatal error' })
+          span.setStatus({ code: 'ERROR', message: errMessage ?? 'Fatal error' })
         }
       },
     )
@@ -309,10 +311,10 @@ export class BoundedWebhookDispatcher {
         resolved = await resolvePublicTarget(subscriber.url, {
           allowPrivate: isPrivateOverrideEnabled(),
         })
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof EgressBlockedError) throw err
         throw new Error(
-          `Egress resolution failed for ${subscriber.url}: ${err?.message ?? err}`,
+          `Egress resolution failed for ${subscriber.url}: ${err instanceof Error ? err.message : String(err)}`,
         )
       }
     }

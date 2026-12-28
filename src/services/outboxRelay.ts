@@ -110,9 +110,12 @@ export async function relayOutboxBatch(batchSize = 50): Promise<number> {
         // 2. Dispatch ETL Enqueue
         try {
           await etlRepo.create(payload.eventId)
-        } catch (etlError: any) {
+        } catch (etlError: unknown) {
           // If the batch already exists, it is expected due to idempotency
-          console.warn(`[OutboxRelay] ETL batch ${payload.eventId} already exists:`, etlError?.message)
+          console.warn(
+            `[OutboxRelay] ETL batch ${payload.eventId} already exists:`,
+            etlError instanceof Error ? etlError.message : etlError,
+          )
         }
 
         // 3. Mark processed
@@ -125,8 +128,8 @@ export async function relayOutboxBatch(batchSize = 50): Promise<number> {
             last_error: null,
           })
 
-      } catch (err: any) {
-        const errorMsg = err?.message || 'Unknown relay error'
+      } catch (err: unknown) {
+        const errorMsg = (err instanceof Error ? err.message : undefined) || 'Unknown relay error'
         console.error(`[OutboxRelay] Failed to relay outbox row ${row.id}:`, errorMsg)
 
         if (attempts >= MAX_ATTEMPTS) {
@@ -223,11 +226,11 @@ export async function replayForVault(
       const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
       await dispatchWebhookEvent(payload, subscriberId)
       dispatchedCount++
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Log but continue — one failure should not abort the entire replay
       console.error(
         `[OutboxRelay] replayForVault: failed to dispatch outbox row ${row.id}:`,
-        err?.message ?? 'Unknown error',
+        err instanceof Error ? err.message : 'Unknown error',
       )
     }
   }

@@ -259,8 +259,8 @@ export class IdempotencyService {
       .whereIn('event_id', eventIds)
       .select('event_id')
 
-    const rows = await query
-    return new Set(rows.map((r: any) => r.event_id))
+    const rows = (await query) as Array<{ event_id: string }>
+    return new Set(rows.map((r) => r.event_id))
   }
 
   /**
@@ -298,7 +298,7 @@ export class IdempotencyService {
    * @param owner - The authenticated principal making the request
    * @returns Promise<any | null> - The stored response if found, null otherwise
    */
-  async getStoredResponse(key: string, owner?: OwnerContext): Promise<any | null> {
+  async getStoredResponse(key: string, owner?: OwnerContext): Promise<unknown | null> {
     const internalKey = buildInternalKey(key, owner)
     const record = await this.db('idempotency_keys').where({ key: internalKey }).first()
     return record ? record.response : null
@@ -315,7 +315,7 @@ export class IdempotencyService {
    */
   async storeResponse(
     key: string,
-    response: any,
+    response: unknown,
     owner?: OwnerContext,
     trx?: Knex.Transaction,
   ): Promise<void> {

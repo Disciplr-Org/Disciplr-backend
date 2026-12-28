@@ -76,7 +76,7 @@ const requireValidMilestoneId = (req: Request, res: Response, next: NextFunction
 }
 
 const resolveActorUserId = (req: Request): string | null =>
-  req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null
+  req.user?.userId ?? req.apiKeyAuth?.userId ?? null
 
 const NETWORK_RE = /^(mainnet|testnet|devnet)$/i
 const WALLET_RE = /^0x[a-fA-F0-9]{40}$/i
@@ -98,12 +98,12 @@ const requireWalletIdentity = (req: Request, res: Response, next: NextFunction):
   next()
 }
 
-function assertValidMilestoneResponse(value: unknown): asserts value is Record<string, any> {
+function assertValidMilestoneResponse(value: unknown): asserts value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('malformed response: must be a JSON object')
   }
-  
-  const checkNumbersAndTampering = (target: any, depth = 0) => {
+
+  const checkNumbersAndTampering = (target: Record<string, unknown>, depth = 0) => {
     if (depth > 10) return; // guard against deep nesting
     for (const key in target) {
       const val = target[key];
@@ -112,12 +112,12 @@ function assertValidMilestoneResponse(value: unknown): asserts value is Record<s
           throw new Error(`malformed response: invalid numeric value at ${key}`)
         }
       } else if (val && typeof val === 'object') {
-        checkNumbersAndTampering(val, depth + 1);
+        checkNumbersAndTampering(val as Record<string, unknown>, depth + 1);
       }
     }
   }
-  
-  checkNumbersAndTampering(value);
+
+  checkNumbersAndTampering(value as Record<string, unknown>);
 }
 
 export const milestonesRouter = Router({ mergeParams: true })
@@ -128,7 +128,7 @@ async function handleIdempotency<_T>(
   next: NextFunction,
   actorUserId: string,
   owner: OwnerContext,
-  handler: () => Promise<{ status: number, body: any }>
+  handler: () => Promise<{ status: number; body: Record<string, unknown> }>
 ) {
   const rawIdempotencyKey = req.header('idempotency-key') ?? null
   let scopedIdempotencyKey: string | null = null
@@ -153,7 +153,7 @@ async function handleIdempotency<_T>(
         } catch {
           return res.status(500).json({ error: 'Stored idempotency response is malformed' })
         }
-        return res.status(200).json({ ...(cached as any), idempotency: { key: rawIdempotencyKey, replayed: true } })
+        return res.status(200).json({ ...cached, idempotency: { key: rawIdempotencyKey, replayed: true } })
       }
     } catch (error) {
       if (error instanceof IdempotencyConflictError) {
@@ -192,8 +192,8 @@ milestonesRouter.post('/', authenticate, requireWalletIdentity, requireUser, req
   }
 
   const owner: OwnerContext = {
-    userId: req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null,
-    orgId: (req as any).apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
+    userId: req.user?.userId ?? req.apiKeyAuth?.userId ?? null,
+    orgId: req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
   }
 
   await handleIdempotency(req, res, next, actorUserId, owner, async () => {
@@ -259,9 +259,28 @@ milestonesRouter.get('/', authenticate, requireUser, requireValidVaultId, requir
   const limit = Math.min(Math.max(typeof limitRaw === 'string' ? parseInt(limitRaw, 10) || defaultLimit : defaultLimit, 1), maxLimit)
   const offset = Math.max(typeof offsetRaw === 'string' ? parseInt(offsetRaw, 10) || 0 : 0, 0)
 
-  let milestones: any[]
+  interface MilestoneListItem {
+    id: string
+    vault_id: string
+    title?: string
+    description?: string | null
+    status?: string
+    created_at?: Date | string
+    updated_at?: Date | string
+  }
+
+  let milestones: MilestoneListItem[]
   if (!getPgPool()) {
-    milestones = (vault.milestones ?? []).map((m: any) => ({
+    const rawMilestones = (vault.milestones ?? []) as Array<{
+      id: string
+      vaultId?: string
+      title?: string
+      description?: string | null
+      status?: string
+      createdAt?: string
+      updatedAt?: string
+    }>
+    milestones = rawMilestones.map((m) => ({
       id: m.id,
       vault_id: m.vaultId ?? vaultId,
       title: m.title,
@@ -309,8 +328,8 @@ milestonesRouter.patch('/:id/verify', authenticate, requireWalletIdentity, requi
   }
 
   const owner: OwnerContext = {
-    userId: req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null,
-    orgId: (req as any).apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
+    userId: req.user?.userId ?? req.apiKeyAuth?.userId ?? null,
+    orgId: req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
   }
 
   await handleIdempotency(req, res, next, actorUserId, owner, async () => {
@@ -364,8 +383,8 @@ milestonesRouter.post('/:id/validate', authenticate, requireWalletIdentity, requ
   }
 
   const owner: OwnerContext = {
-    userId: req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null,
-    orgId: (req as any).apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
+    userId: req.user?.userId ?? req.apiKeyAuth?.userId ?? null,
+    orgId: req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
   }
 
   await handleIdempotency(req, res, next, actorUserId, owner, async () => {
@@ -430,8 +449,8 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
   }
 
   const owner: OwnerContext = {
-    userId: req.user?.userId ?? (req as any).apiKeyAuth?.userId ?? null,
-    orgId: (req as any).apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
+    userId: req.user?.userId ?? req.apiKeyAuth?.userId ?? null,
+    orgId: req.apiKeyAuth?.orgId ?? req.user?.enterpriseId ?? null,
   }
 
   await handleIdempotency(req, res, next, actorUserId, owner, async () => {
@@ -441,7 +460,7 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
       const { approvalStatus } = req.body as { approvalStatus?: string }
 
       // Validate input
-      if (!approvalStatus || !['approved', 'rejected'].includes(approvalStatus)) {
+      if (approvalStatus !== 'approved' && approvalStatus !== 'rejected') {
         throw AppError.badRequest('approvalStatus must be "approved" or "rejected"')
       }
 
@@ -482,8 +501,8 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
       }
 
       // Reject late votes on already-settled milestones (using cached milestone)
-      const approvalThreshold = (milestone as any)?.approvalThreshold || 1
-      const totalVerifiers = (milestone as any)?.totalVerifiers as number | undefined
+      const approvalThreshold = milestone.approvalThreshold || 1
+      const totalVerifiers = (milestone as { totalVerifiers?: number }).totalVerifiers
 
       const priorProgress = await getMilestoneApprovalProgress(id, approvalThreshold, totalVerifiers)
       if (priorProgress.isComplete || priorProgress.isRejected) {
@@ -491,7 +510,7 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
       }
 
       // Record the approval
-      const approval = await recordMilestoneApproval(id, verifierUserId, approvalStatus as any)
+      const approval = await recordMilestoneApproval(id, verifierUserId, approvalStatus)
 
       addMilestoneEvent({
         userId: verifierUserId,
@@ -532,7 +551,7 @@ milestonesRouter.post('/:id/approve', authenticate, requireWalletIdentity, requi
           const votes = await getMilestoneApprovals(m.id)
           approvalCounts[m.id] = votes.approved.length
           rejectionCounts[m.id] = votes.rejected.length
-          const n = (m as any).totalVerifiers as number | undefined
+          const n = (m as { totalVerifiers?: number }).totalVerifiers
           if (n !== undefined) totalVerifierCounts[m.id] = n
         }))
 
@@ -578,12 +597,24 @@ milestonesRouter.get('/:id/approval-status', authenticate, requireUser, requireV
       return next(AppError.notFound('Vault not found'))
     }
 
-    let milestone: any = null
+    interface ApprovalStatusMilestone {
+      id: string
+      vault_id: string
+      description?: string | null
+      criteria?: unknown
+    }
+
+    let milestone: ApprovalStatusMilestone | null = null
     try {
-      milestone = await milestoneRepo.getById(id)
+      milestone = (await milestoneRepo.getById(id)) ?? null
     } catch {
       // In-memory fallback
-      const found = (vault.milestones ?? []).find((m: any) => m.id === id)
+      const rawMilestones = (vault.milestones ?? []) as Array<{
+        id: string
+        vaultId?: string
+        description?: string | null
+      }>
+      const found = rawMilestones.find((m) => m.id === id)
       if (found) {
         milestone = {
           id: found.id,
@@ -598,10 +629,10 @@ milestonesRouter.get('/:id/approval-status', authenticate, requireUser, requireV
     }
 
     const approvalThreshold = (milestone.criteria && typeof milestone.criteria === 'object' && 'approvalThreshold' in milestone.criteria)
-      ? (milestone.criteria as any).approvalThreshold
+      ? Number((milestone.criteria as { approvalThreshold?: number }).approvalThreshold ?? 1)
       : 1
 
-    let approvalProgress: any = {
+    let approvalProgress: Record<string, unknown> = {
       approvedCount: 0,
       approvalThreshold,
       isApproved: false,

@@ -56,8 +56,14 @@ export const createNotification = async (input: CreateNotificationInput): Promis
       })
     }
     return notification
-  } catch (err: any) {
-    if (err.code === '23505' && input.idempotency_key) {
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: unknown }).code === '23505' &&
+      input.idempotency_key
+    ) {
       const existing = await db('notifications')
         .where({ user_id: input.user_id, idempotency_key: input.idempotency_key })
         .first()

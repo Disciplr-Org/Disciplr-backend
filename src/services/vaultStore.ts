@@ -284,7 +284,7 @@ export const listVaults = async (options?: ListVaultsOptions): Promise<Persisted
   }
 
   let whereClause = "";
-  const params: any[] = [];
+  const params: unknown[] = [];
 
   if (actor && !canSeeAll) {
     const actorIds = [actor.userId, actor.walletAddress].filter(Boolean) as string[];

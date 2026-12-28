@@ -127,9 +127,10 @@ export const envSchema = z
           const parsed = JSON.parse(val);
           if (!Array.isArray(parsed))
             throw new Error("JWT_KEYS must be an array");
-          return parsed.map((item: any) => {
-            const ret = item.retiredAt ? new Date(item.retiredAt) : undefined;
-            return { kid: item.kid, secret: item.secret, retiredAt: ret };
+          return parsed.map((item: unknown): JwtKey => {
+            const record = item as { kid: string; secret: string; retiredAt?: string | number | Date };
+            const ret = record.retiredAt ? new Date(record.retiredAt) : undefined;
+            return { kid: record.kid, secret: record.secret, retiredAt: ret };
           });
         } catch (e) {
           throw new Error(`Invalid JWT_KEYS JSON: ${(e as Error).message}`);
@@ -559,7 +560,7 @@ export function validateEnv(raw?: Record<string, string | undefined>): {
     "SOROBAN_RPC_URL",
     "SOROBAN_SECRET_KEY",
   ] as const;
-  const sorobanSet = sorobanVars.filter((k) => !!(result.data as any)[k]);
+  const sorobanSet = sorobanVars.filter((k) => !!result.data[k]);
   if (sorobanSet.length > 0 && sorobanSet.length < sorobanVars.length) {
     warnings.push({
       field: "SOROBAN",
@@ -572,7 +573,7 @@ export function validateEnv(raw?: Record<string, string | undefined>): {
 
 /** Warnings emitted during validation (not hard failures). */
 export function getJwtKeys(env: Env): JwtKey[] {
-  return (env as any).JWT_KEYS as JwtKey[];
+  return env.JWT_KEYS;
 }
 
 /**

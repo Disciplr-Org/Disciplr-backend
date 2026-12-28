@@ -60,10 +60,10 @@ type OverrideReasonCode = (typeof ValidOverrideReasonCodes)[number]
 const idempotencyStore = new Map<string, unknown>()
 
 const processedOverrides = {
-  async getStoredResponse(key: string, _context: any): Promise<unknown> {
+  async getStoredResponse(key: string, _context: { userId: string; orgId: string | null }): Promise<unknown> {
     return idempotencyStore.get(key) ?? null
   },
-  async storeResponse(key: string, data: unknown, _context: any): Promise<void> {
+  async storeResponse(key: string, data: unknown, _context: { userId: string; orgId: string | null }): Promise<void> {
     idempotencyStore.set(key, data)
   },
 }
@@ -430,12 +430,16 @@ adminRouter.get(
       const limit = rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : undefined
       const offset = rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : undefined
 
+      const getFilterString = (val: string | string[] | undefined): string | undefined =>
+        typeof val === 'string' ? val : Array.isArray(val) ? val[0] : undefined
+
+      const orgFilter = getFilterString(req.filters?.organization_id)
       const logs = await listAuditLogs({
-        organization_id: (req.filters as any)?.organization_id,
-        actor_user_id: (req.filters as any)?.actor_user_id,
-        action: (req.filters as any)?.action,
-        target_type: (req.filters as any)?.target_type,
-        target_id: (req.filters as any)?.target_id,
+        organization_id: orgFilter,
+        actor_user_id: getFilterString(req.filters?.actor_user_id),
+        action: getFilterString(req.filters?.action),
+        target_type: getFilterString(req.filters?.target_type),
+        target_id: getFilterString(req.filters?.target_id),
         limit,
         offset,
       })
@@ -456,8 +460,8 @@ adminRouter.get(
       countQuery = countQuery.where('target_id', getStringQuery(req.query.target_id))
     }
     // Include organization filter when provided via validated queryParser filters
-    if ((req.filters as any)?.organization_id) {
-      countQuery = countQuery.where('organization_id', (req.filters as any).organization_id)
+    if (orgFilter) {
+      countQuery = countQuery.where('organization_id', orgFilter)
     }
     
     const [{ total }] = await countQuery
@@ -1027,7 +1031,7 @@ adminRouter.post('/impersonate/:userId', requireStepUp(), async (req: Request, r
       userId: targetUserId,
       role: targetUser.role
     })
-  } catch (error: any) {
+  } catch (error: unknown) {
     next(error)
   }
 })

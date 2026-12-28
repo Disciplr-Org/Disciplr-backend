@@ -110,7 +110,7 @@ export function parseFilterParams(
  *                          `['status']`) to prevent `status=a` accidentally
  *                          matching 'active', 'cancelled', and 'failed'.
  */
-export function applyFilters<T extends Record<string, any>>(
+export function applyFilters<T extends object>(
   items: T[],
   filters: FilterParams,
   exactMatchFields: string[] = []
@@ -118,10 +118,11 @@ export function applyFilters<T extends Record<string, any>>(
   const exactSet = new Set(exactMatchFields)
 
   return items.filter((item) => {
+    const record = item as Record<string, unknown>
     return Object.entries(filters).every(([key, value]) => {
       if (value === undefined) return true
 
-      const itemValue = item[key]
+      const itemValue = record[key]
       if (itemValue === undefined) return false
 
       if (Array.isArray(value)) {
@@ -139,15 +140,15 @@ export function applyFilters<T extends Record<string, any>>(
   })
 }
 
-export function applySort<T extends Record<string, any>>(
+export function applySort<T extends object>(
   items: T[],
   sortParams: SortParams
 ): T[] {
   if (!sortParams.sortBy) return items
 
   return [...items].sort((a, b) => {
-    const aVal = a[sortParams.sortBy!]
-    const bVal = b[sortParams.sortBy!]
+    const aVal = (a as Record<string, unknown>)[sortParams.sortBy!] as string | number | Date
+    const bVal = (b as Record<string, unknown>)[sortParams.sortBy!] as string | number | Date
 
     if (aVal === bVal) return 0
 

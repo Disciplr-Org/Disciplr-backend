@@ -1,4 +1,5 @@
 import type { Server } from "node:http";
+import type { Socket } from "node:net";
 import { BackgroundJobSystem } from "../jobs/system.js";
 import { ETLWorker } from "../services/etlWorker.js";
 import { flushPendingUpdates } from "../services/apiKeys.js";
@@ -55,7 +56,7 @@ export function createShutdownHandler(options: ShutdownOptions) {
   } = options;
   let shuttingDown = false;
   // Track open sockets so we can force-close them if the drain deadline expires
-  const sockets = new Set<any>();
+  const sockets = new Set<Socket>();
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));

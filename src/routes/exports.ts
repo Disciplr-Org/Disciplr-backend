@@ -58,7 +58,7 @@ const enforceExportQuota = async (
 type ParseOptionsResult = {
   format: ExportFormat
   scope: ExportScope
-  columns?: Record<string, string[]>
+  columns?: Partial<Record<keyof typeof ALLOWED_COLUMNS, string[]>>
 }
 
 const negotiateFormat = (req: AuthenticatedRequest, queryFormat?: string): ExportFormat => {
@@ -219,7 +219,7 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
         isAdmin: false,
         scope: options.scope,
         format: options.format,
-        columns: options.columns as any,
+        columns: options.columns,
         idempotencyKey: idemParse.data,
       })
 
@@ -266,7 +266,7 @@ export function createExportRouter(jobSystem: BackgroundJobSystem): Router {
         targetUserId,
         scope: options.scope,
         format: options.format,
-        columns: options.columns as any,
+        columns: options.columns,
         idempotencyKey: idemParse.data,
       })
 

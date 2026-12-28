@@ -135,7 +135,7 @@ export async function authenticate(
     }
 
     // Reject tokens with iat too far in the future (beyond clock tolerance)
-    const iat = (payload as any).iat as number | undefined;
+    const iat = payload.iat;
     if (iat && iat > Math.floor(Date.now() / 1000) + 30) {
       res.status(401).json({ error: "Unauthorized: Invalid token" });
       return;
@@ -185,10 +185,10 @@ export interface AuthenticatedRequest extends Request {
 
 export function getAuthenticatedUserId(req: Request): string | null {
   const candidates = [
-    (req as any).user?.userId,
-    (req as any).user?.sub,
-    (req as any).authUser?.userId,
-    (req as any).authUser?.sub,
+    req.user?.userId,
+    req.user?.sub,
+    req.authUser?.userId,
+    req.authUser?.sub,
   ];
 
   for (const candidate of candidates) {

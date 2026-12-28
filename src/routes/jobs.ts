@@ -42,7 +42,12 @@ const enqueueTypedJob = (
   payload: JobPayloadByType[JobType],
   options: EnqueueOptions,
 ) => {
-  return jobSystem.enqueue(type as any, payload as any, options)
+  const enqueue = jobSystem.enqueue.bind(jobSystem) as (
+    jobType: JobType,
+    jobPayload: JobPayloadByType[JobType],
+    enqueueOptions?: EnqueueOptions,
+  ) => ReturnType<BackgroundJobSystem['enqueue']>
+  return enqueue(type, payload, options)
 }
 
 // Router factory
@@ -259,7 +264,7 @@ export const createJobsRouter = (jobSystem: BackgroundJobSystem, options: JobsRo
         success: false,
         error: {
           code: 'VALIDATION_ERROR',
-          details: (result.error as any).errors || result.error.issues,
+          details: ('errors' in result.error ? (result.error as { errors?: unknown }).errors : undefined) || result.error.issues,
         },
       })
       return

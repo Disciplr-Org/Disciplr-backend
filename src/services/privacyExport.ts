@@ -6,7 +6,14 @@ export const PRIVACY_EXPORT_SECTION_LIMIT = 1000
 
 const QUERY_LIMIT = PRIVACY_EXPORT_SECTION_LIMIT + 1
 
-type RawRow = Record<string, any>
+type RawRow = Record<string, unknown>
+
+// Trust boundary: generated Prisma delegates vary across schema builds and test mocks.
+interface PrismaExportClient {
+  user?: { findUnique?: (args: Record<string, unknown>) => Promise<{ email?: string | null } | null> }
+  vault?: { findMany?: (args: Record<string, unknown>) => Promise<RawRow[]> }
+  notification?: { findMany?: (args: Record<string, unknown>) => Promise<RawRow[]> }
+}
 
 interface CappedSection<T> {
   rows: T[]
@@ -29,8 +36,8 @@ export interface PrivacyExportData {
   truncatedSections: string[]
 }
 
-function capRows<T>(rows: unknown): CappedSection<T> {
-  const list = Array.isArray(rows) ? (rows as T[]) : []
+function capRows<T>(rows: T[]): CappedSection<T> {
+  const list = Array.isArray(rows) ? rows : []
   if (list.length > PRIVACY_EXPORT_SECTION_LIMIT) {
     return {
       rows: list.slice(0, PRIVACY_EXPORT_SECTION_LIMIT),
@@ -91,9 +98,10 @@ function sanitizeMembership(row: RawRow): RawRow {
 
 async function resolveUserEmail(userId: string): Promise<string | null> {
   try {
-    const prismaAny = prisma as any
-    if (prismaAny?.user?.findUnique) {
-      const user = await prismaAny.user.findUnique({
+    // Trust boundary: prisma client delegate may be partially mocked in tests.
+    const prismaClient = prisma as unknown as PrismaExportClient
+    if (prismaClient?.user?.findUnique) {
+      const user = await prismaClient.user.findUnique({
         where: { id: userId },
         select: { email: true },
       })
@@ -121,9 +129,10 @@ async function resolveUserEmail(userId: string): Promise<string | null> {
 }
 
 async function fetchVaults(userId: string): Promise<RawRow[]> {
-  const prismaAny = prisma as any
-  if (!prismaAny?.vault?.findMany) return []
-  const rows = await prismaAny.vault.findMany({
+  // Trust boundary: prisma client delegate may be partially mocked in tests.
+  const prismaClient = prisma as unknown as PrismaExportClient
+  if (!prismaClient?.vault?.findMany) return []
+  const rows = await prismaClient.vault.findMany({
     where: { creatorId: userId },
     select: {
       id: true,
@@ -149,9 +158,10 @@ async function fetchVaults(userId: string): Promise<RawRow[]> {
 }
 
 async function fetchNotifications(userId: string): Promise<RawRow[]> {
-  const prismaAny = prisma as any
-  if (!prismaAny?.notification?.findMany) return []
-  const rows = await prismaAny.notification.findMany({
+  // Trust boundary: prisma client delegate may be partially mocked in tests.
+  const prismaClient = prisma as unknown as PrismaExportClient
+  if (!prismaClient?.notification?.findMany) return []
+  const rows = await prismaClient.notification.findMany({
     where: { userId },
     select: {
       id: true,

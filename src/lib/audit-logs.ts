@@ -87,9 +87,13 @@ const sanitizeMetadata = (metadata: Record<string, unknown> = {}): AuditLogMetad
   return normalized
 }
 
-let auditLogWriterOverride: ((entry: any) => Promise<AuditLog>) | null = null
+type AuditLogInput = Omit<AuditLog, 'id' | 'created_at'> & { organization_id?: string }
 
-export const setAuditLogWriterForTests = (writer: any | null): void => {
+let auditLogWriterOverride: ((entry: AuditLogInput) => Promise<AuditLog>) | null = null
+
+export const setAuditLogWriterForTests = (
+  writer: ((entry: AuditLogInput) => Promise<AuditLog>) | null,
+): void => {
   auditLogWriterOverride = writer
 }
 
@@ -289,8 +293,8 @@ export const listAuditLogs = async (filters: AuditLogFilters = {}): Promise<Audi
   if (filters.actor_user_id) {
     query = query.where('actor_user_id', filters.actor_user_id)
   }
-  if ((filters as any).organization_id) {
-    query = query.where('organization_id', (filters as any).organization_id)
+  if (filters.organization_id) {
+    query = query.where('organization_id', filters.organization_id)
   }
   if (filters.action) {
     query = query.where('action', filters.action)

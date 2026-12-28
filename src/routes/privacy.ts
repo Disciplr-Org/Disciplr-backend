@@ -62,8 +62,8 @@ privacyRouter.get('/export', authenticate, async (req: Request, res: Response, n
             truncated: data.truncated,
             data,
         })
-    } catch (error: any) {
-        return next(AppError.internal(error.message))
+    } catch (error: unknown) {
+        return next(AppError.internal(error instanceof Error ? error.message : 'Internal server error'))
     }
 })
 
@@ -106,8 +106,8 @@ privacyRouter.delete('/account', authenticate, async (req: Request, res: Respons
             deletedCount: deleteResult.count,
             status: 'success'
         })
-    } catch (error: any) {
-        return next(AppError.internal(error.message))
+    } catch (error: unknown) {
+        return next(AppError.internal(error instanceof Error ? error.message : 'Internal server error'))
     }
 })
 

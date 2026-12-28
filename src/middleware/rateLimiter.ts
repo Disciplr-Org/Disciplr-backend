@@ -90,7 +90,7 @@ const createRateLimiter = (config: Partial<RateLimitConfig> = {}) => {
     },
     keyGenerator: config.keyGenerator ?? ((req) => {
       const apiKey = req.headers['x-api-key'] as string | undefined
-      const orgId = (req as any).orgId
+      const orgId = req.orgId
       if (orgId) {
         return `org:${orgId}:${apiKey ?? normalizeIp(req)}`
       }
@@ -196,7 +196,7 @@ export const createAccountLoginLimiter = () => {
 
 export const accountLoginLimiter = createAccountLoginLimiter()
 
-let orgRead: any
+let orgRead: ReturnType<typeof createRateLimiter> | undefined
 export const orgReadRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   if (!orgRead) {
     let max = 200
@@ -219,7 +219,7 @@ export const orgReadRateLimiter = (req: Request, res: Response, next: NextFuncti
   return orgRead(req, res, next)
 }
 
-let orgWrite: any
+let orgWrite: ReturnType<typeof createRateLimiter> | undefined
 export const orgWriteRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   if (!orgWrite) {
     let max = 200
@@ -242,7 +242,7 @@ export const orgWriteRateLimiter = (req: Request, res: Response, next: NextFunct
   return orgWrite(req, res, next)
 }
 
-let orgAnalytics: any
+let orgAnalytics: ReturnType<typeof createRateLimiter> | undefined
 export const orgAnalyticsRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   if (!orgAnalytics) {
     let max = 200

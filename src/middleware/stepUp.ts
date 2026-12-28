@@ -3,10 +3,12 @@ import { AuthService } from '../services/auth.service.js'
 
 export const requireStepUp = (maxAgeSeconds = 300, actionResolver?: (req: Request) => string | undefined) => {
   return async (req: Request, res: Response, next: NextFunction) => {
-    const userId = (req as any).user?.userId ?? (req as any).authUser?.userId
+    const userId = req.user?.userId ?? req.authUser?.userId
+    const body = req.body as Record<string, unknown> | undefined
+    const bodySessionId = typeof body?.stepUpSessionId === 'string' ? body.stepUpSessionId : undefined
     const sessionId =
       (req.headers['x-step-up-session-id'] as string | undefined) ??
-      (req.body as any)?.stepUpSessionId
+      bodySessionId
 
     if (!userId || !sessionId) {
       return res.status(401).json({

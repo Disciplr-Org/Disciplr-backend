@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MilestoneRepositoryEnhanced, MilestoneEvent } from '../repositories/milestoneRepositoryEnhanced.js';
+import type { Milestone as DbMilestone } from '../types/milestone.js';
 
 export interface Milestone {
   id: string;
@@ -35,7 +36,8 @@ export class MilestoneService {
       created_at: new Date().toISOString(),
     };
 
-    const created = await this.repository.create(milestone as any);
+    // Trust boundary: legacy createMilestone omits criteria.verifierId so DB persists `{}`.
+    const created = await this.repository.create(milestone as unknown as DbMilestone);
     
     return {
       id: created.id,

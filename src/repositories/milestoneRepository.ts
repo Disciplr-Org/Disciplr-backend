@@ -48,6 +48,21 @@ export interface MilestoneLookup {
   created_at: Date;
 }
 
+export interface OrgMilestoneRecord {
+  id: string;
+  vaultId: string;
+  title: string;
+  description: string | null;
+  targetAmount: string | number | null;
+  currentAmount: string | number | null;
+  deadline: Date | string | null;
+  status: string;
+  verifierUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  deletedAt: Date | null;
+}
+
 export interface MilestoneQueryOptions {
   /**
    * When true, soft-deleted milestones (`deleted_at IS NOT NULL`) are also
@@ -124,7 +139,7 @@ export class MilestoneRepository {
     const row = (await this.db("milestone_embeddings")
       .where({ milestone_id: milestoneId })
       .select(this.db.raw("embedding::text AS embedding_text"))
-      .first()) as any;
+      .first()) as { embedding_text: string } | undefined;
 
     if (!row) return [];
 
@@ -354,7 +369,7 @@ export class MilestoneRepository {
     afterId?: string | null;
     limit?: number;
     includeDeleted?: boolean;
-  }): Promise<any[]> {
+  }): Promise<OrgMilestoneRecord[]> {
     const {
       orgId,
       verifierUserId,
@@ -407,7 +422,7 @@ export class MilestoneRepository {
     id: string,
     orgId: string,
     includeDeleted = false,
-  ): Promise<any | null> {
+  ): Promise<OrgMilestoneRecord | null> {
     let query = this.db("milestones")
       .join("vaults", "milestones.vault_id", "vaults.id")
       .select(

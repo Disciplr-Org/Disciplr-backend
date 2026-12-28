@@ -436,7 +436,15 @@ export async function findSimilar(
     LIMIT ${limit}
   `
 
-  return results.map((r: any) => ({
+  return results.map(
+    (r: {
+      milestone_id: string
+      evidence_hash: string
+      reference_url: string
+      vector_distance: number
+      keyword_distance: number
+      fused_score: number
+    }) => ({
     milestoneId: r.milestone_id,
     evidenceHash: r.evidence_hash,
     referenceUrl: r.reference_url,
