@@ -67,6 +67,7 @@ const mockListVaultsByOrg = jest.fn<any>()
 const mockGetVaultById = jest.fn<any>()
 const mockListOrgScopedTargetIds = jest.fn<any>()
 const mockListVerifications = jest.fn<any>()
+const mockOrgRoleLists: string[][] = []
 
 jest.unstable_mockModule('../services/vaultStore.js', () => ({
   listVaultsByOrg: mockListVaultsByOrg,
@@ -115,13 +116,15 @@ jest.unstable_mockModule('../middleware/auth.js', () => ({
       res.status(401).json({ error: 'Unauthorized: Invalid token' })
       return
     }
-    req.user = { userId: token.startsWith('user:') ? token.slice(5) : token, role: 'member' }
+    const userId = token.startsWith('user:') ? token.slice(5) : token
+    req.user = { userId, role: userId === 'owner-a' ? 'owner' : 'member' }
     next()
   }),
 }))
 
 jest.unstable_mockModule('../middleware/orgAuth.js', () => ({
-  requireOrgAccess: jest.fn<any>((..._roles: unknown[]) => (req: any, res: any, next: any) => {
+  requireOrgAccess: jest.fn<any>((...allowedRoles: string[]) => (req: any, res: any, next: any) => {
+    mockOrgRoleLists.push(allowedRoles)
     // req.params is only populated by app.get/post/all, not app.use.
     // Fall back to orgId already set on req, or parse it from the original URL.
     const orgId =
@@ -133,8 +136,16 @@ jest.unstable_mockModule('../middleware/orgAuth.js', () => ({
       res.status(401).json({ error: 'Auth/Org info missing' })
       return
     }
+    if (![ORG_A, ORG_B].includes(orgId)) {
+      res.status(404).json({ error: 'Organization not found' })
+      return
+    }
     if (userId === 'non-member') {
       res.status(403).json({ error: 'Forbidden: not a member of this organization' })
+      return
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: `Forbidden: requires role ${allowedRoles.join(' or ')}` })
       return
     }
     ;(req as any).orgId = orgId
@@ -146,7 +157,7 @@ jest.unstable_mockModule('../middleware/orgAuth.js', () => ({
 // Import graphqlRouter *after* mock registration
 // ---------------------------------------------------------------------------
 
-const { graphqlRouter } = await import('../routes/graphql.js')
+const { graphqlRouter, GRAPHQL_ORG_ROLES } = await import('../routes/graphql.js')
 
 // ---------------------------------------------------------------------------
 // App factories
@@ -251,6 +262,21 @@ describe('GraphQL org-scoped authorization', () => {
     const app = buildAuthApp()
     const res = await gqlPost(app, ORG_A, '{ vaults { edges { node { id } } } }', 'user:non-member')
     expect(res.status).toBe(403)
+  })
+
+  it('returns 404 when the organization does not exist', async () => {
+    const app = buildAuthApp()
+    const res = await gqlPost(app, 'unknown-org', '{ vaults { edges { node { id } } } }')
+    expect(res.status).toBe(404)
+  })
+
+  it('allows an org owner to query vaults', async () => {
+    const app = buildAuthApp()
+    const res = await gqlPost(app, ORG_A, '{ vaults { edges { node { id } } } }', 'user:owner-a')
+    expect(res.status).toBe(200)
+    expect(res.body.errors).toBeUndefined()
+    expect(res.body.data.vaults.edges).toEqual([{ node: { id: 'vault-a1' } }])
+    expect(mockOrgRoleLists).toContainEqual([...GRAPHQL_ORG_ROLES])
   })
 
   // --- Resolver-level enforcement (using context-injected app) ---
