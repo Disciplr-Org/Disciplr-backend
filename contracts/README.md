@@ -22,21 +22,29 @@ Implements the vault lifecycle that the backend models off-chain in
 `src/services/vaultTransitions.ts` and parses events for in
 `src/services/eventParser.ts`:
 
-| Function | Purpose |
-|---|---|
-| `create_vault` | Create a `Draft` vault with milestones, verifiers, success/failure destinations, and `VaultOptions` (`oracle`, distinct `guardian`, and per-vault `dispute_window` bounded to `[1 hour, 30 days]`). Validates amount, deadline, that milestone amounts sum to the total, that guardian is distinct from creator/success_destination and not sole verifier, that `dispute_window` is within `[MIN_DISPUTE_WINDOW, MAX_DISPUTE_WINDOW]`, and rejects degenerate parameters. |
-| `stake` | Creator transfers the SEP-41 token into the contract; `Draft` -> `Active`. |
-| `stake_from` | Pull the creator's SEP-41 token using an authorized spender's allowance; `Draft` -> `Active`. |
-| `check_in` | Designated verifier confirms a milestone before its `due_date`. |
-| `dispute_milestone` | Creator disputes a mistaken milestone verification within the vault's configured `dispute_window` (`verified_at.checked_add(vault.dispute_window)`); reverts `verified` to `false` and clears approvals and the check-in record for a fresh M-of-N round. Requires an existing `CheckIn` record. Blocked if paused, not `Active`, or already released. |
-| `slash_on_miss` | After the deadline with unverified milestones, slash funds to `failure_destination`; `Active` -> `Failed`. Bounded pause/dispute stops blocking once expired. |
-| `claim` | When all milestones are verified, release funds to `success_destination`; `Active` -> `Completed`. Blocked if paused. |
-| `claim_milestone` | Release funds for an individual verified milestone; blocked if paused, enforces CEI (state persisted before external transfer). |
-| `emergency_pause` | Guardian halts settlements for up to 14 days (`MAX_PAUSE_DURATION`). |
-| `admin_dispute` | Guardian enters administrative hold for up to 14 days (`MAX_PAUSE_DURATION`). |
-| `withdraw` | Refund an `Active` vault to its creator only during the inclusive 24-hour window after staking, before its deadline, and while no milestone is verified; -> `Cancelled`. Blocked if paused. |
-| `get_vault` | Read-only accessor for the current vault record. |
-| `get_unverified_milestone_indices` | Returns `Vec<u32>` of indices for milestones that have not yet been verified, in ascending order. Used by the keeper job (`src/jobs/handlers.ts`) to determine slash targets without loading and filtering the full vault client-side. |
+The function table lists every `pub fn` in `impl AccountabilityVault` in
+`contracts/accountability_vault/src/lib.rs`, in declaration order, with its
+authorization requirement and the events it emits.
+
+| Function | Purpose | Authorization | Events emitted |
+|---|---|---|---|
+| `create_vault` | Create a `Draft` vault with milestones, verifiers, success/failure destinations, and `VaultOptions` (`oracle`, distinct `guardian`, and per-vault `dispute_window` bounded to `[1 hour, 30 days]`). Validates amount, deadline, that milestone amounts sum to the total, that guardian is distinct from creator/success_destination and not sole verifier, that `dispute_window` is within `[MIN_DISPUTE_WINDOW, MAX_DISPUTE_WINDOW]`, and rejects degenerate parameters. | `creator` | `vault_created` |
+| `stake` | Creator transfers the SEP-41 token into the contract; `Draft` -> `Active`. | `from` (must be the vault `creator`) | `vault_staked` |
+| `stake_from` | Pull the creator's SEP-41 token using an authorized spender's allowance; `Draft` -> `Active`. | `spender` (needs an allowance from `from`; `from` must be the vault `creator`) | `vault_staked` |
+| `check_in` | Designated verifier confirms a milestone before its `due_date`. | `caller` (a vault verifier or the configured oracle) | `milestone_checked_in` |
+| `extend_deadline` | Extends the vault's `end_timestamp`. Constrained to `Active` vaults, the current ledger time must be before the existing deadline, `new_end_timestamp` must be strictly greater than the current `end_timestamp`, and every milestone `due_date` must be `<= new_end_timestamp`. | `creator` and all `verifiers` | `deadline_extended` |
+| `slash_on_miss` | After the deadline with unverified milestones, slash funds to `failure_destination`; `Active` -> `Failed`. Verified-but-unclaimed milestones are paid to `success_destination` and only the unverified remainder is slashed. Bounded pause/dispute stops blocking once expired. | None (permissionless) | `verified_released` (when a verified remainder is paid) and `vault_slashed` |
+| `claim` | When all milestones are verified, release funds to `success_destination`; `Active` -> `Completed`. Blocked if paused. | `caller` (vault `creator` or any verifier) | `vault_completed` |
+| `claim_milestone` | Release funds for an individual verified milestone; blocked if paused, enforces CEI (state persisted before external transfer). | `caller` (vault `creator` or any verifier) | `milestone_claimed`, plus `vault_completed` when the last milestone is claimed |
+| `cancel_vault` | Cancel a `Draft` (unfunded) vault; only allowed while `Draft` and does not transfer tokens. | `creator` | `vault_cancelled` |
+| `withdraw` | Refund an `Active` vault to its creator only during the inclusive 24-hour window after staking, before its deadline, and while no milestone is verified; -> `Cancelled`. Blocked if paused. | `creator` | `vault_withdrawn` |
+| `admin_dispute` | Guardian enters administrative hold for up to 14 days (`MAX_PAUSE_DURATION`). | `guardian` | `vault_disputed` |
+| `admin_resolve` | Resolve a `Disputed` vault to `Active`, `Completed`, or `Failed`. Does not transfer tokens. | `guardian` | `vault_dispute_resolved` |
+| `emergency_pause` | Guardian halts settlements for up to 14 days (`MAX_PAUSE_DURATION`). | `guardian` | `vault_paused` |
+| `emergency_unpause` | Guardian clears an active pause and re-enables settlements. | `guardian` | `vault_unpaused` |
+| `get_vault` | Read-only accessor for the current vault record. | None (read-only) | None |
+| `get_unverified_milestone_indices` | Returns `Vec<u32>` of indices for milestones that have not yet been verified, in ascending order. Used by the keeper job (`src/jobs/handlers.ts`) to determine slash targets without loading and filtering the full vault client-side. | None (read-only) | None |
+| `dispute_milestone` | Creator disputes a mistaken milestone verification within the vault's configured `dispute_window` (`verified_at.checked_add(vault.dispute_window)`); reverts `verified` to `false` and clears approvals and the check-in record for a fresh M-of-N round. Requires an existing `CheckIn` record. Blocked if paused, not `Active`, or already released. | `creator` | `milestone_disputed` |
 
 ### Security Invariants & Guardian Controls
 
@@ -69,18 +77,20 @@ The creator may dispute a verified milestone using `dispute_milestone` to correc
 - **Storage Scoping**:
   - Approvals and check-in records are keyed per vault (`MilestoneApprovals(vault_id, index)`, `CheckIn(vault_id, index)`) in persistent storage; the reset removes only the disputed vault's keys.
 
-### Token allowlist policy
+### Planned: token allowlist policy (not yet implemented)
 
-`accountability_vault` enforces a deployment-wide token allowlist at vault
-creation time. The admin initializes the contract with `init`, then uses
-`set_allowed_token(admin, token, true)` to permit curated SEP-41 token
-contracts (for example an XLM SAC or approved USDC contract) and
-`set_allowed_token(admin, token, false)` to remove them. `create_vault` checks
-the selected token against the instance-level `AllowedToken(token)` storage
-entry and returns `Error::TokenNotAllowed` when the token is absent or has been
-removed. Removing a token only blocks future vault creation; existing vault
-records retain their configured token so already-created vaults can continue
-their lifecycle.
+> **Planned — not implemented in `contracts/accountability_vault/src/lib.rs`.**
+
+The following token allowlist flow is planned:
+
+- An `init` entry point to initialize the contract admin.
+- `set_allowed_token(admin, token, true)` / `set_allowed_token(admin, token, false)` to add or remove curated SEP-41 tokens (for example an XLM SAC or approved USDC contract).
+- An `AllowedToken(token)` storage entry, checked by `create_vault`, that returns `Error::TokenNotAllowed` when the token is absent or removed.
+
+Until this is implemented, `create_vault` performs **no** token allowlist
+check. When it is implemented, removing a token will only block future vault
+creation; existing vault records will retain their configured token so
+already-created vaults can continue their lifecycle.
 
 The `VaultStatus` enum (`Draft`/`Active`/`Completed`/`Failed`/`Cancelled`/`Disputed`)
 mirrors `PersistedVault.status` in `src/types/vaults.ts`. Emitted events
@@ -129,11 +139,11 @@ These rules are enforced through boundary and idempotency tests in `contracts/ac
 
 The Accountability Vault contract enables users to create time-locked capital vaults with milestone-based accountability. Funds are released only when all milestones are validated by assigned verifiers.
 
-### Token Decimals Validation
+### Planned: Token Decimals Validation (not yet implemented)
 
-**Supported range: 0 to 18 decimals**
+> **Planned — not implemented in `contracts/accountability_vault/src/lib.rs`.**
 
-The `create_vault` function validates that the deposited token's `decimals()` value falls within the supported range `[0, 18]`. Tokens with decimals outside this range are rejected with `Error::UnsupportedTokenDecimals`.
+The planned behavior is that `create_vault` validates that the deposited token's `decimals()` value falls within the supported range `[0, 18]`, rejecting tokens outside that range with `Error::UnsupportedTokenDecimals`. Currently `create_vault` does not read token decimals.
 
 #### Rationale
 
@@ -161,21 +171,22 @@ client.create_vault(&creator, &token, &100, ...); // ✓ Success
 // Invalid: 19 decimals
 let token = create_token(19);
 client.create_vault(&creator, &token, &100, ...); // ✗ UnsupportedTokenDecimals
+```
 
-Constants
+Planned constants (not present in the contract yet):
+
+```rust
 pub const MIN_TOKEN_DECIMALS: u32 = 0;
 pub const MAX_TOKEN_DECIMALS: u32 = 18;
+```
 
-Contract Methods
-| Method                      | Description                            | Auth Required         |
-| --------------------------- | -------------------------------------- | --------------------- |
-| `initialize(admin)`         | Set contract admin                     | Admin                 |
-| `create_vault(...)`         | Create new vault with token validation | Creator               |
-| `validate_milestone(...)`   | Validate a milestone                   | Verifier              |
-| `cancel_vault(vault_id)`    | Cancel vault and return funds          | Creator/Admin         |
-| `slash_vault(vault_id)`     | Slash vault after deadline             | Anyone (after expiry) |
-| `get_vault(vault_id)`       | Query vault state                      | None                  |
-| `get_token_decimals(token)` | Get cached token decimals              | None                  |
+### Contract Methods
+
+The authoritative list of public contract functions, their authorization, and
+their emitted events is the function table at the top of this README. Only the
+`pub fn` entries in `impl AccountabilityVault` in
+`contracts/accountability_vault/src/lib.rs` are currently implemented; planned
+items are listed in the **Planned** notes below.
 
 
 Testing
@@ -214,14 +225,11 @@ stellar contract deploy \
 
 Architecture
   graph TD
-    A[User] -->|create_vault| B[AccountabilityVault]
-    B -->|validate decimals| C[TokenClient::decimals]
-    C -->|0-18| D[Accept]
-    C -->|>18| E[Reject: UnsupportedTokenDecimals]
-    D -->|transfer| F[Token Contract]
-    G[Verifier] -->|validate_milestone| B
-    B -->|all validated| H[Release to success_destination]
-    B -->|expired| I[Slash to failure_destination]
+    A[User] -->|create_vault, stake| B[AccountabilityVault]
+    B -->|transfer| F[Token Contract]
+    G[Verifier] -->|check_in| B
+    B -->|all verified| H[Release to success_destination via claim / claim_milestone]
+    B -->|expired| I[Slash to failure_destination via slash_on_miss]
 
 
 ---
