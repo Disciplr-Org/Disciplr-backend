@@ -35,6 +35,7 @@ function assertValidPeriod(period: string): asserts period is AnalyticsPeriod {
 }
 
 export const GRAPHQL_MAX_DEPTH = 5
+export const GRAPHQL_ORG_ROLES = ['owner', 'admin', 'member', 'viewer'] as const
 
 interface GqlContext {
   user: { userId: string; role?: string } | undefined
@@ -292,7 +293,7 @@ export const graphqlRouter = Router({ mergeParams: true })
 
 graphqlRouter.use(
   authenticate,
-  requireOrgAccess('admin', 'member', 'viewer'),
+  requireOrgAccess(...GRAPHQL_ORG_ROLES),
   createHandler({
     schema,
     context: async (req) => {
