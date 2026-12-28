@@ -1,23 +1,38 @@
 # Contributing & Local Development (Disciplr Backend)
 
-This guide gets a fresh clone to a **green local test run** for both:
+This guide gets a fresh clone to a **green local test run** matching CI (`.github/workflows/ci.yml`) for:
 
-- the backend test suite (run with **Bun**)
+- the backend test suites (run with **Node.js / npm**, Jest, and `node:test`)
 - the Soroban smart contract test suite (run with **Cargo**)
 
 ---
 
 ## 1) Prerequisite Installations
 
-### Install Bun (JS/TypeScript runtime)
+### Install Node.js (v20+) and npm
 
-1. Download and install Bun from the official site: https://bun.sh/docs/installation
+CI runs on **Node.js 20** with **npm** (`package-lock.json` is the single lockfile in use).
+
+1. Install Node.js 20 LTS (or newer) from https://nodejs.org/ or via a version manager (`nvm`, `fnm`, `volta`).
 2. Verify:
 
 > **Command**
 > ```bash
-> bun --version
+> node --version
+> npm --version
 > ```
+
+### Install dependencies
+
+Install dependencies cleanly from `package-lock.json` (matching CI):
+
+> **Command**
+> ```bash
+> npm ci
+> ```
+
+> **Note**
+> Do not introduce alternative lockfiles (`bun.lock`, `pnpm-lock.yaml`, `yarn.lock`). Keep `package-lock.json` as the sole JavaScript lockfile.
 
 ### Install Rust + Cargo toolchain (for Soroban)
 
@@ -37,31 +52,31 @@ Verify:
 > rustc --version
 > ```
 
-### Install Soroban (Stellar smart contract) toolchain
+### Install Soroban / Stellar CLI (for smart contracts)
 
 This repository’s smart contracts live under `contracts/`.
 
-1. Install `soroban-cli` (recommended: follow the Soroban CLI installation instructions from Stellar):
+1. Install the Stellar / Soroban CLI following the official instructions:
    - https://soroban.stellar.org/
 2. Verify the CLI is available:
 
 > **Command**
 > ```bash
-> soroban --version
+> stellar --version
 > ```
 
 > **Note**
-> If your environment uses a different command name for the CLI after install, update the commands below accordingly.
+> If your environment uses `soroban` instead of `stellar`, use that binary name accordingly.
 
 ### Install PostgreSQL
 
-Install PostgreSQL locally.
-
-> Recommended: PostgreSQL 14+.
+Install PostgreSQL locally (Recommended: PostgreSQL 16).
 
 Start it via your platform’s service manager or via Docker.
 
 #### Option A: Docker (quickest for most contributors)
+
+For full CI parity (including pgvector-backed embedding suites), use `pgvector/pgvector:pg16`:
 
 > **Command**
 > ```bash
@@ -70,8 +85,10 @@ Start it via your platform’s service manager or via Docker.
 >   -e POSTGRES_USER=postgres \
 >   -e POSTGRES_DB=disciplr_test \
 >   -p 5432:5432 \
->   -d postgres:16
+>   -d pgvector/pgvector:pg16
 > ```
+
+Plain `postgres:16` also works for migrations and API integration tests; pgvector-dependent migrations and suites skip gracefully when the extension is unavailable.
 
 #### Option B: Local installer
 
@@ -84,22 +101,30 @@ Start it via your platform’s service manager or via Docker.
 
 This backend uses **Knex + PostgreSQL** for schema migrations.
 
-### Create / select a local database
+### Environment variables for database-backed suites
 
-Use a database name dedicated to local development/testing (example: `disciplr_test`).
+Two database URL variables are used across local development and CI:
 
-#### Example `DATABASE_URL`
+| Variable | Used by | Example |
+| --- | --- | --- |
+| `DATABASE_URL` | Knex migrations (`npm run migrate:latest`, `npm run migrate:status`, `npm run migrate:rollback`), demo seeding (`npm run seed:demo`), and Postgres-backed API integration tests (`npm run test:api`) | `postgres://postgres:postgres@127.0.0.1:5432/disciplr_test` |
+| `TEST_DATABASE_URL` | DB-backed Jest suites (`npm test`) | `postgres://postgres:postgres@127.0.0.1:5432/disciplr_test` |
+| `STORE_MODE` | Optional mode selector for `npm run test:api` (`memory` runs against the in-memory store without Postgres) | `memory` |
 
-> **Command (example)**
+#### Set environment variables (bash / zsh)
+
+> **Command**
 > ```bash
-> export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/disciplr_test
+> export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/disciplr_test
+> export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/disciplr_test
 > ```
 
-On Windows (PowerShell), you can use:
+#### Set environment variables (Windows PowerShell)
 
 > **Command (PowerShell)**
 > ```powershell
-> $env:DATABASE_URL="postgresql://postgres:postgres@localhost:5432/disciplr_test"
+> $env:DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/disciplr_test"
+> $env:TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/disciplr_test"
 > ```
 
 ### Run migrations
@@ -108,64 +133,104 @@ Migrations are tracked in `db/migrations/`.
 
 > **Command**
 > ```bash
-> bun run migrate:latest
+> npm run migrate:latest
 > ```
 
 If you want visibility into what has/hasn’t run:
 
 > **Command**
 > ```bash
-> bun run migrate:status
+> npm run migrate:status
 > ```
 
-### Run development seeding
-
-Seeding populates reference/minimal data needed for integration-style tests and manual local flows.
-
-> **Command (recommended)**
-> ```bash
-> bun run db:seed
-> ```
-
-If your workspace uses a seed entrypoint script directly, the equivalent is often:
-
-> **Command (fallback pattern)**
-> ```bash
-> bun run src/db/seed.ts
-> ```
-
-> **Important**
-> If `bun run db:seed` does not exist in your checkout, check `package.json` scripts and use the actual seeding command name.
-
----
-
-## 3) Testing Suites (Definition of “Green”)
-
-A local run is considered **green** when BOTH suites pass.
-
-### 3.1 Backend tests (Bun)
-
-Run the complete backend test suite:
+To lint migration files (also checked in CI):
 
 > **Command**
 > ```bash
-> bun test
+> npm run lint:migrations
 > ```
 
-> **Alternative (if your workspace uses the Jest runner instead of Bun’s test runner)**
+### Run development seeding (optional)
+
+Seeding populates demo fixtures for manual local flows (never run automatically on startup):
+
+> **Command**
 > ```bash
-> bun run test
+> npm run seed:demo
+> ```
+
+---
+
+## 3) Lint, Build & Testing Suites (Definition of “Green”)
+
+A local run matches CI when lint, build, backend tests, API integration tests, and (when touching `contracts/`) contract tests all pass.
+
+### 3.1 Lint and build
+
+> **Command**
+> ```bash
+> npm run lint
+> npm run build
+> ```
+
+### 3.2 Backend unit & DB-backed tests (Jest)
+
+Run the Jest test suite (same command as the CI `test` job):
+
+> **Command**
+> ```bash
+> NODE_ENV=test TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/disciplr_test npm test
+> ```
+
+On Windows (PowerShell):
+
+> **Command (PowerShell)**
+> ```powershell
+> $env:NODE_ENV="test"
+> $env:TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/disciplr_test"
+> npm test
 > ```
 
 Expected outcome:
 
-- All test files complete successfully
-- Integration tests that require Postgres should find the configured `DATABASE_URL`
+- All Jest test suites pass
+- DB-backed integration tests execute against `TEST_DATABASE_URL` when configured and migrated
 
-> **Edge note**
-> This repo includes a database test harness that prefers isolation and may skip integration tests gracefully if a live database isn’t reachable. For a true local green run, configure `DATABASE_URL` correctly and ensure migrations are applied.
+> **Note**
+> If `TEST_DATABASE_URL` is unset or Postgres is unreachable, DB-backed suites skip gracefully while unit suites still run. For full CI parity, configure `TEST_DATABASE_URL` and apply migrations first with `npm run migrate:latest`.
 
-### 3.2 Smart contract tests (Cargo)
+### 3.3 Serverless API integration tests (`node:test`)
+
+The `api/__tests__/` suites can run in two modes, both exercised in CI:
+
+#### Against PostgreSQL
+
+Ensure `DATABASE_URL` is set and migrations are applied, then run:
+
+> **Command**
+> ```bash
+> DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/disciplr_test npm run test:api
+> ```
+
+#### Against the in-memory store (no Postgres required)
+
+Set `STORE_MODE=memory` (or leave `DATABASE_URL` unset in non-production) to run the API suite against the in-memory store:
+
+> **Command**
+> ```bash
+> STORE_MODE=memory NODE_ENV=test npm run test:api
+> ```
+
+On Windows (PowerShell):
+
+> **Command (PowerShell)**
+> ```powershell
+> $env:STORE_MODE="memory"
+> $env:NODE_ENV="test"
+> npm run test:api
+> ```
+
+### 3.4 Smart contract tests (Cargo)
 
 Smart contract code is under `contracts/`.
 
@@ -182,7 +247,7 @@ Expected outcome:
 - All Rust contract tests pass
 
 > **Note**
-> If you only need the accountability vault tests (common for CI parity), you may run a targeted test file/crate, but the definition of green for local onboarding is to run `cargo test` from `contracts/`.
+> If you only need the accountability vault tests (matching CI), you can run `cargo test -p accountability_vault` from `contracts/`.
 
 ---
 
@@ -190,20 +255,21 @@ Expected outcome:
 
 ### Missing Postgres environment variables
 
-**Symptom**: tests fail with connection errors (or integration tests are skipped).
+**Symptom**: tests fail with connection errors (or DB-backed integration tests are skipped).
 
 > **Check**
-> - `DATABASE_URL` is set
-> - it points to a running Postgres instance (host/port are correct)
+> - `DATABASE_URL` is set for Knex migrations and Postgres-backed `npm run test:api`
+> - `TEST_DATABASE_URL` is set for DB-backed suites in `npm test`
+> - the URL points to a running Postgres instance (host/port are correct)
 > - the database exists (example: `disciplr_test`)
 
 > **Fix**
-> - Set `DATABASE_URL` and re-run migrations:
->   
+> - Set `DATABASE_URL` and `TEST_DATABASE_URL`, apply migrations, and re-run tests:
+>
 >   > **Command**
 >   > ```bash
->   > bun run migrate:latest
->   > bun test
+>   > npm run migrate:latest
+>   > npm test
 >   > ```
 
 ### Un-applied migrations or conflicting migrations
@@ -211,26 +277,26 @@ Expected outcome:
 **Symptom**: SQL errors like missing tables/columns, enum mismatches, or constraint failures.
 
 > **Check**
-> - `bun run migrate:status` shows pending migrations
+> - `npm run migrate:status` shows pending migrations
 > - migrations in `db/migrations/` match the expectations of your local schema
 
 > **Fix**
 > - Apply migrations:
->   
+>
 >   > **Command**
 >   > ```bash
->   > bun run migrate:latest
+>   > npm run migrate:latest
 >   > ```
 
 If you landed in a broken state during local iteration:
 
 > **Safe rollback approach**
 > - Roll back the latest migration batch, then re-apply:
-> 
+>
 > > **Command**
 > > ```bash
-> > bun run migrate:rollback
-> > bun run migrate:latest
+> > npm run migrate:rollback
+> > npm run migrate:latest
 > > ```
 
 > **Important**
@@ -242,13 +308,13 @@ If you landed in a broken state during local iteration:
 
 > **Check**
 > - `cargo` is installed and works (`cargo --version`)
-> - `soroban` CLI is installed and available (`soroban --version`)
+> - `stellar` (or `soroban`) CLI is installed and available (`stellar --version`)
 > - you are running tests from the correct directory (`cd contracts` before `cargo test`)
 
 > **Fix**
-> - Ensure Soroban is installed
+> - Ensure the Stellar / Soroban CLI is installed
 > - Re-run from `contracts/`:
-> 
+>
 > > **Command**
 > > ```bash
 > > cd contracts
@@ -264,13 +330,12 @@ If you recently changed contract configuration or tool versions, a clean build h
 
 ---
 
-## 5) Update Root Navigation (README.md snippet)
+## 5) Root Navigation (README.md snippet)
 
-Add the following snippet to the root `README.md` (e.g., in the “Docs” / “Development” section):
+Reference snippet for the root `README.md` (e.g., in the “Docs” / “Development” section):
 
 ```md
 ## Contributing
 
-See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for a complete local setup guide (Postgres + migrations + backend tests with Bun, and contract tests with Cargo/Soroban).
+See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for a complete local setup guide (Node.js/npm, Postgres + Knex migrations, Jest & API integration tests, and Soroban contract tests with Cargo).
 ```
-
