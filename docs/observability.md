@@ -179,7 +179,7 @@ For scraper authentication details (token, IP allowlist, audit logging), see [Da
 
 - **Horizon listener logs** have no `correlationId`. Correlate by time window and `eventId`/`lastLedger`.
 - **Job logs** have no `correlationId`. Correlate by `jobId` and `type`.
-- **HTTP RED metrics** are on the default registry, not `/api/metrics`. They must be scraped separately if needed.
+- **HTTP RED metrics** are exposed through the shared registry at `/api/metrics`.
 
 ---
 
@@ -199,7 +199,7 @@ Admin debug overrides (require `ADMIN_API_KEY`):
 ## Known Gaps & Future Work
 
 1. **No OpenTelemetry.** No packages, SDK, or instrumentation. Correlation ID is log-only and not a W3C trace context.
-2. **HTTP RED metrics on wrong registry.** `http_requests_total` / `http_request_duration_seconds` are on the default registry, not the app's `metricsRegistry`, so they are not exposed on `/api/metrics`.
+2. **HTTP RED metrics.** The HTTP request counters, duration histogram, in-flight gauge, error counter, and slow-request counter are exposed on `/api/metrics` through the shared `metricsRegistry`.
 3. **`job_failed_total` typed as Gauge** despite monotonic-counter semantics.
 4. **No context propagation** to the Horizon listener (separate process) or background jobs (no context field on `InternalQueuedJob`).
 
