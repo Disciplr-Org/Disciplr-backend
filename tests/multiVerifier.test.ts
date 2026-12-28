@@ -2,7 +2,7 @@
  * Multi-verifier milestone approval system tests.
  * Uses an in-memory knex mock — no real DB required.
  *
- * Ported from bun:test to Jest ESM (issue #1823):
+ * Ported from bun:test to Jest ESM (issue #2000):
  *   - `mock.module(...)` replaced with `jest.unstable_mockModule(...)` registered
  *     before dynamic `await import(...)` of the modules under test.
  *   - bun:test imports replaced with @jest/globals.
@@ -366,8 +366,9 @@ describe('Multi-Verifier Milestone Approval System', () => {
   describe('Edge Cases and Security', () => {
     // NOTE: The original bun:test suite expected empty-string milestoneId to
     // succeed (approval.milestoneId === ''). The current service implementation
-    // validates that milestoneId must be a non-empty string (issue #1529), so
-    // this expectation is updated to reflect the documented behaviour.
+    // validates that milestoneId must be a non-empty string (enforced since
+    // issue #1529), so this expectation is updated to reflect the documented
+    // behaviour.
     it('should reject empty milestone ID', async () => {
       await expect(
         recordMilestoneApproval('', 'verifier-1', 'approved'),
@@ -415,10 +416,12 @@ describe('Multi-Verifier Milestone Approval System', () => {
     it('should handle mixed approval statuses', async () => {
       const milestoneId = 'mixed-status'
 
-      // NOTE: The original test included 'pending' as a status, which the
-      // service's input validation rejects ('pending' is not 'approved' or
-      // 'rejected'). The 'pending' entries are dropped from this test; the
-      // approved/rejected counts remain identical to the original assertions.
+      // NOTE: The original bun:test suite passed 'pending' as an approvalStatus
+      // directly to the knex mock, bypassing service validation. The service
+      // implementation only accepts 'approved' or 'rejected' as valid statuses
+      // (any other value is rejected with a validation error). The 'pending'
+      // entry is therefore removed from the input list; the approved (3) and
+      // rejected (2) counts in the assertions remain unchanged from the original.
       const statuses = ['approved', 'rejected', 'approved', 'rejected', 'approved']
       for (let i = 0; i < statuses.length; i++) {
         await recordMilestoneApproval(
