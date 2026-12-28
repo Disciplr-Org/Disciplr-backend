@@ -31,7 +31,7 @@ const etlWorker = getEtlWorker();
 // Initialize distributed tracing (no-op when OTEL_EXPORTER_OTLP_ENDPOINT is unset)
 initTracing();
 
-// Initialize SQLite database for analytics
+// Check PostgreSQL analytics schema readiness (managed via migrations)
 initializeDatabase();
 
 const notificationService = createNotificationService(
