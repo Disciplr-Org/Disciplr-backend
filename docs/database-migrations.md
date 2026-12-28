@@ -60,8 +60,10 @@ The `db/migrations/20260501000000_create_api_keys_and_idempotency_keys.cjs` migr
 8. Lint migration files and verify the live database schema:
    ```bash
    npm run lint:migrations
+   npm run test:scripts
    npm run check:schema
    ```
+   `npm run test:scripts` runs the Node.js test suites for the script checks.
    `npm run check:schema` connects to `DATABASE_URL` and verifies that all required enums and columns exist, exiting non-zero if `DATABASE_URL` is unset or any schema requirement is missing.
 
 ## Migration authoring rules

@@ -19,6 +19,7 @@
     "migrate:rollback": "knex migrate:rollback --knexfile knexfile.cjs",
     "migrate:status": "knex migrate:status --knexfile knexfile.cjs",
     "lint:migrations": "node scripts/lint-migrations.cjs",
+    "test:scripts": "node --test scripts/__tests__/check-env-example.test.mjs scripts/__tests__/check-schema.test.mjs scripts/__tests__/migration-lint.test.mjs",
     "check:env": "node scripts/check-env-example.mjs",
     "check:schema": "node scripts/check-schema.mjs",
     "openapi:generate": "tsx src/docs/generate-spec.ts",
