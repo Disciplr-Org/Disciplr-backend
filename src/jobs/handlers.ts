@@ -36,6 +36,7 @@ import {
   checkAndIncrementReportQuota,
 } from '../services/analyticsReports.js'
 import { resolveS3Config, uploadToS3 } from '../services/exportS3.js'
+import { resolveETLConfig } from '../services/etlWorker.js'
 import type { Knex } from 'knex'
 import db from '../db/index.js'
 
@@ -273,10 +274,8 @@ export const createDefaultJobHandlers = (
 
   jobHandlers['vault.reconcile'] = async (payload, context) => {
     const etlConfig = {
-      horizonUrl: process.env.HORIZON_URL || 'https://horizon-testnet.stellar.org',
-      networkPassphrase: process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+      ...resolveETLConfig(),
       batchSize: payload.batchSize || 50,
-      maxRetries: 3,
     }
     const etlService = new TransactionETLService(etlConfig)
     const result = await etlService.reconcileVaults({

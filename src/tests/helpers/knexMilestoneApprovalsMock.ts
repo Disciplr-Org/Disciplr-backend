@@ -8,9 +8,12 @@
  *
  *   import { buildKnexMock } from '../src/tests/helpers/knexMilestoneApprovalsMock.js'
  *
- *   const { resetStore, getStore } = buildKnexMock()
+ *   const knexMock = buildKnexMock()
  *
- *   jest.unstable_mockModule('../src/db/knex.js', () => buildKnexMock().factory)
+ *   jest.unstable_mockModule('../src/db/knex.js', () => ({
+ *     db: knexMock.db,
+ *     closeDatabase: knexMock.closeDatabase,
+ *   }))
  */
 
 export type MilestoneApprovalRow = {

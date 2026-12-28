@@ -32,35 +32,15 @@ const getPool = (): Pool => {
   return pool
 }
 
-const initializePostgresSchema = async (pool: Pool): Promise<void> => {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS analytics_vault_summary (
-      id SMALLINT PRIMARY KEY,
-      total_vaults INTEGER NOT NULL DEFAULT 0,
-      active_vaults INTEGER NOT NULL DEFAULT 0,
-      completed_vaults INTEGER NOT NULL DEFAULT 0,
-      failed_vaults INTEGER NOT NULL DEFAULT 0,
-      total_locked_capital NUMERIC(20,7) NOT NULL DEFAULT 0,
-      active_capital NUMERIC(20,7) NOT NULL DEFAULT 0,
-      success_rate NUMERIC(10,4) NOT NULL DEFAULT 0,
-      last_updated TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS analytics_vault_daily_rollups (
-      bucket_date DATE PRIMARY KEY,
-      total_vaults INTEGER NOT NULL DEFAULT 0,
-      active_vaults INTEGER NOT NULL DEFAULT 0,
-      completed_vaults INTEGER NOT NULL DEFAULT 0,
-      failed_vaults INTEGER NOT NULL DEFAULT 0,
-      total_locked_capital NUMERIC(20,7) NOT NULL DEFAULT 0,
-      active_capital NUMERIC(20,7) NOT NULL DEFAULT 0,
-      success_rate NUMERIC(10,4) NOT NULL DEFAULT 0,
-      last_updated TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_analytics_rollups_last_updated
-    ON analytics_vault_daily_rollups(last_updated);
-  `)
+const checkAnalyticsSchema = async (pool: Pool): Promise<void> => {
+  const { rows } = await pool.query<{ table_name: string | null }>(
+    `SELECT to_regclass('analytics_vault_summary') AS table_name`,
+  )
+  if (!rows[0]?.table_name) {
+    console.error(
+      'PostgreSQL analytics table "analytics_vault_summary" is missing. Run "npm run migrate:latest" before starting the server.',
+    )
+  }
 }
 
 type AnalyticsSummaryStatsRow = {
@@ -158,9 +138,15 @@ const writePostgresSummary = async (
 }
 
 export function initializeDatabase(): void {
-  const pool = getPool()
-  void initializePostgresSchema(pool).catch((error) => {
-    console.warn('PostgreSQL analytics schema initialization failed:', error)
+  const pool = getPgPool()
+  if (!pool) {
+    console.error(
+      'PostgreSQL pool is not configured. Analytics storage requires DATABASE_URL and migrations applied via "npm run migrate:latest".',
+    )
+    return
+  }
+  void checkAnalyticsSchema(pool).catch((error) => {
+    console.error('PostgreSQL analytics schema check failed:', error)
   })
 }
 
@@ -244,7 +230,6 @@ export async function queryVaultStatusBreakdownAllTime(): Promise<Array<{ status
 
 export async function backfillAnalyticsStorage(): Promise<void> {
   const pool = getPool()
-  await initializePostgresSchema(pool)
   await writePostgresSummary(pool)
   const { rows } = await pool.query<{ bucket_date: string }>(
     `SELECT DISTINCT DATE(created_at)::text AS bucket_date
