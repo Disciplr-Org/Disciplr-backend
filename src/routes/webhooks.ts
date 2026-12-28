@@ -119,7 +119,7 @@ webhookRouter.post(
         return next(AppError.validation('Invalid request payload', formatValidationError(parseResult.error)))
       }
 
-      const { url, events } = parseResult.data
+      const { url, events, active } = parseResult.data
       const orgId = req.query.orgId as string | undefined
       if (!orgId) {
         return next(AppError.badRequest('orgId is required'))

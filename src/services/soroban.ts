@@ -354,17 +354,10 @@ export class SorobanTxError extends Error {
   }
 }
 
-interface DecodedTransactionResult {
-  result(): {
-    switch(): { name: string }
-    results?(): Array<{ tr?: () => { value?: () => { switch?: () => { name?: string } } } }>
-  }
-}
-
 /** Decode a TransactionResult (object or base64 XDR) into a structured code. */
 export function decodeTxResult(
   raw: unknown,
-  xdr: { TransactionResult: { fromXDR: (input: string, format: 'base64') => unknown } },
+  xdr: { TransactionResult: { fromXDR?: (input: string, format: 'base64') => unknown; fromXdr?: (input: string, format: 'base64') => unknown } },
 ): { kind: 'contract' | 'tx'; code: string } | null {
   if (!raw) return null
   try {
@@ -373,7 +366,7 @@ export function decodeTxResult(
     const unionName = (u: any): any => (typeof u?.switch === 'function' ? u.switch()?.name : u?.type)
     const TxResult = xdr.TransactionResult
     const res: any = typeof raw === 'string'
-      ? (TxResult.fromXdr ? TxResult.fromXdr(raw, 'base64') : TxResult.fromXDR(raw, 'base64'))
+      ? (TxResult.fromXdr ? TxResult.fromXdr(raw, 'base64') : TxResult.fromXDR?.(raw, 'base64'))
       : raw
     const result = get(res, 'result')
     const code: string | undefined = unionName(result)

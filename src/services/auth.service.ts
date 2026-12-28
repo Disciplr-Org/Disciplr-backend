@@ -153,7 +153,7 @@ export class AuthService {
         const hashedPassword = await hashPassword(newPassword)
         const now = new Date()
 
-        const updatedUser = await prisma.$transaction(async (tx: any) => {
+        const updatedUser = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const updated = await tx.user.update({
                 where: { id: userId },
                 data: { passwordHash: hashedPassword },
