@@ -371,6 +371,33 @@ export interface ListVerificationsOptions {
  */
 export const MAX_VERIFICATIONS_LIMIT = 500
 
+/** Resolve requested vault and milestone IDs that are owned by this org. */
+export const listOrgScopedTargetIds = async (
+  orgId: string,
+  targetIds: string[],
+): Promise<string[]> => {
+  if (targetIds.length === 0) return []
+
+  const requestedIds = new Set(targetIds)
+  const rows: Array<{ vault_id: string; milestone_id: string | null }> = await db('vaults as v')
+    .leftJoin('milestones as m', 'm.vault_id', 'v.id')
+    .where('v.organization_id', orgId)
+    .andWhere(function (this: Knex.QueryBuilder) {
+      this.whereIn('v.id', targetIds).orWhereIn('m.id', targetIds)
+    })
+    .select('v.id as vault_id', 'm.id as milestone_id')
+
+  const scopedIds = new Set<string>()
+  for (const row of rows) {
+    if (requestedIds.has(row.vault_id)) scopedIds.add(row.vault_id)
+    if (row.milestone_id && requestedIds.has(row.milestone_id)) {
+      scopedIds.add(row.milestone_id)
+    }
+  }
+
+  return targetIds.filter((id) => scopedIds.has(id))
+}
+
 export const listVerifications = async (
   targetIds?: string[],
   opts: ListVerificationsOptions = {},
